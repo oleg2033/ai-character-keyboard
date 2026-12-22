@@ -2,6 +2,7 @@ package com.aicharacter.keyboard
 
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Typeface
 import android.inputmethodservice.InputMethodService
@@ -19,12 +20,13 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
-import android.widget.Button
+import android.view.inputmethod.InputConnection
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 
 class KeyboardService : InputMethodService() {
 
@@ -49,6 +51,13 @@ class KeyboardService : InputMethodService() {
         val label: TextView,
         val lower: String,
         val alt: String?
+    )
+
+    private data class Ctx(
+        val before: String,
+        val word: String,
+        val prev1: String?,
+        val prev2: String?
     )
 
     private val quickInserts = listOf(
@@ -111,6 +120,8 @@ class KeyboardService : InputMethodService() {
         suggestRow = root.findViewById(R.id.suggestRow)
         suggestScroll = root.findViewById(R.id.suggestScroll)
 
+        // Строка подсказок всегда видима.
+        suggestScroll?.visibility = View.VISIBLE
         buildQuickRow()
         buildPinnedRow()
         buildKeyboard()
@@ -122,6 +133,27 @@ class KeyboardService : InputMethodService() {
         super.onStartInputView(info, restarting)
         shiftState = SHIFT_NONE
         updateShiftLabels()
+        buildQuickRow()
+        updateSuggestions()
+    }
+
+    override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInput(info, restarting)
+        shiftState = SHIFT_NONE
+        updateShiftLabels()
+        updateSuggestions()
+    }
+
+    /** Курсор сдвинулся или текст изменился — обновляем подсказки. */
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         updateSuggestions()
     }
 
@@ -158,12 +190,12 @@ class KeyboardService : InputMethodService() {
 
         val rows = if (lang == "ru") ruRows else enRows
 
-        // Ряд 1: цифры 1–0 + Backspace (как верхний ряд на компьютере).
+        // Ряд 1: цифры 1–0 + Backspace.
         val digits = newRow()
         for ((main, alt) in digitRow) {
             digits.addView(makeKey(
                 main = main, alt = alt, weight = 1f,
-                bgRes = R.drawable.bg_key, mainSizeSp = 20f, bold = true,
+                bgRes = R.drawable.bg_key, mainSizeSp = 20f, bold = false,
                 onClick = { onDigit(main) },
                 onLongClick = { onAlt(alt) }
             ))
@@ -185,7 +217,7 @@ class KeyboardService : InputMethodService() {
         }
         container.addView(row1)
 
-        // Ряд 3: переключатель языка (слева, как Caps) + вторая строка букв + Enter.
+        // Ряд 3: переключатель языка (слева, фиолетовый) + вторая строка букв + Enter.
         val row2 = newRow()
         row2.addView(makeKey(
             main = if (lang == "ru") "РУ" else "EN", alt = null, weight = 1f,
@@ -200,13 +232,14 @@ class KeyboardService : InputMethodService() {
         }
         row2.addView(makeKey(
             main = "⏎", alt = null, weight = 1f,
-            bgRes = R.drawable.bg_key_accent, mainSizeSp = 20f, bold = true,
+            bgRes = R.drawable.bg_key_special, mainSizeSp = 20f, bold = true,
             textColor = 0xFFFFFFFF.toInt(),
-            onClick = { onEnter() }
+            onClick = { onEnter() },
+            onLongClick = { onEnterSend() }
         ))
         container.addView(row2)
 
-        // Ряд 4: Shift/Caps (слева) + третья строка букв + запятая и точка.
+        // Ряд 4: Shift/Caps + третья строка букв + запятая и точка.
         val row3 = newRow()
         val shiftView = makeKey(
             main = "⇧", alt = null, weight = 1f,
@@ -236,7 +269,6 @@ class KeyboardService : InputMethodService() {
         container.addView(row3)
 
         // Ряд 5: курсор влево, высокий пробел, курсор вправо.
-        // Высота пробела увеличена, чтобы вся клавиатура была выше.
         val row4 = newRow().apply { gravity = Gravity.CENTER_VERTICAL }
         row4.addView(makeKey(
             main = "◀", alt = null, weight = 1f,
@@ -264,7 +296,7 @@ class KeyboardService : InputMethodService() {
     private fun makeLetterKey(lower: String, alt: String?): LetterKey {
         val keyView = makeKey(
             main = lower, alt = alt, weight = 1f,
-            bgRes = R.drawable.bg_key, mainSizeSp = 21f, bold = true,
+            bgRes = R.drawable.bg_key, mainSizeSp = 22f, bold = false,
             onClick = { onLetter(lower) },
             onLongClick = { onAlt(alt) }
         )
@@ -273,7 +305,7 @@ class KeyboardService : InputMethodService() {
     }
 
     /**
-     * Клавиша с основным символом по центру (жирный белый) и
+     * Клавиша с основным символом по центру (белый) и
      * дополнительным символом второго слоя в правом верхнем углу (тонкий шрифт).
      */
     private fun makeKey(
@@ -302,7 +334,7 @@ class KeyboardService : InputMethodService() {
             gravity = Gravity.CENTER
             includeFontPadding = false
             isSingleLine = true
-            typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.create("sans-serif", Typeface.NORMAL)
         }
         key.addView(label, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -324,7 +356,7 @@ class KeyboardService : InputMethodService() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.END
             )
-            lp.setMargins(0, dp(3), dp(5), 0)
+            lp.setMargins(0, dp(5), dp(6), 0)
             key.addView(altView, lp)
         }
 
@@ -358,7 +390,7 @@ class KeyboardService : InputMethodService() {
         }
 
         val lp = LinearLayout.LayoutParams(0, dp(heightDp), weight)
-        lp.setMargins(dp(2), dp(3), dp(2), 0)
+        lp.setMargins(dp(3), dp(4), dp(3), 0)
         key.layoutParams = lp
         return key
     }
@@ -378,34 +410,69 @@ class KeyboardService : InputMethodService() {
             key.label.text = if (upper) key.lower.uppercase() else key.lower
         }
         shiftLabel?.text = if (shiftState == SHIFT_CAPS) "⇪" else "⇧"
-        // Активный Shift/Caps явно выделяется фиолетовым фоном.
         shiftKey?.setBackgroundResource(
             if (shiftState == SHIFT_NONE) R.drawable.bg_key_special else R.drawable.bg_key_accent
         )
     }
 
-    // ---------- Ввод ----------
+    // ---------- Контекст и ввод ----------
 
-    private fun onLetter(ch: String) {
+    private fun trailingWord(text: String): String {
+        var end = text.length
+        while (end > 0 && !isWordChar(text[end - 1])) end--
+        var start = end
+        while (start > 0 && isWordChar(text[start - 1])) start--
+        return text.substring(start, end)
+    }
+
+    private fun isWordChar(c: Char): Boolean = Character.isLetter(c) || c == '\'' || c == '-'
+
+    private fun readCtx(ic: InputConnection): Ctx {
+        val before = ic.getTextBeforeCursor(128, 0)?.toString() ?: ""
+        val word = trailingWord(before)
+        val rest = before.dropLast(word.length)
+        val prev1 = trailingWord(rest).takeIf { it.isNotEmpty() }
+        val prev2 = if (prev1 != null) {
+            trailingWord(rest.dropLast(prev1.length)).takeIf { it.isNotEmpty() }
+        } else null
+        return Ctx(before, word, prev1, prev2)
+    }
+
+    private fun learnWord(ic: InputConnection, word: String, prev1: String?, prev2: String?) {
+        if (word.length < 2 || !word.all { isWordChar(it) }) return
+        dict.learn(word)
+        if (!prev1.isNullOrEmpty() && prev1.length >= 2) dict.learnBigram(prev1, word)
+        if (!prev1.isNullOrEmpty() && !prev2.isNullOrEmpty() && prev2.length >= 2) {
+            dict.learnTrigram(prev2, prev1, word)
+        }
+    }
+
+    private fun learnFromCursor() {
         val ic = currentInputConnection ?: return
-        val text = if (shiftState != SHIFT_NONE) ch.uppercase() else ch
-        ic.commitText(text, 1)
+        val ctx = readCtx(ic)
+        if (ctx.word.length >= 2) learnWord(ic, ctx.word, ctx.prev1, ctx.prev2)
+    }
+
+    private fun afterCommit() {
         if (shiftState == SHIFT_SHIFT) {
             shiftState = SHIFT_NONE
             updateShiftLabels()
         }
         updateSuggestions()
+    }
+
+    private fun onLetter(ch: String) {
+        val ic = currentInputConnection ?: return
+        val text = if (shiftState != SHIFT_NONE) ch.uppercase() else ch
+        ic.commitText(text, 1)
+        afterCommit()
     }
 
     private fun onDigit(digit: String) {
         val ic = currentInputConnection ?: return
         learnFromCursor()
         ic.commitText(digit, 1)
-        if (shiftState == SHIFT_SHIFT) {
-            shiftState = SHIFT_NONE
-            updateShiftLabels()
-        }
-        updateSuggestions()
+        afterCommit()
     }
 
     /** Второй слой: долгое нажатие вставляет альтернативный символ клавиши. */
@@ -414,11 +481,7 @@ class KeyboardService : InputMethodService() {
         val ic = currentInputConnection ?: return
         learnFromCursor()
         ic.commitText(symbol, 1)
-        if (shiftState == SHIFT_SHIFT) {
-            shiftState = SHIFT_NONE
-            updateShiftLabels()
-        }
-        updateSuggestions()
+        afterCommit()
     }
 
     private fun onShift() {
@@ -430,36 +493,63 @@ class KeyboardService : InputMethodService() {
         updateShiftLabels()
     }
 
+    /**
+     * Автокоррекция последнего слова перед пробелом или знаком препинания.
+     * Возвращает слово, которое реально осталось в тексте.
+     */
+    private fun autocorrectLastWord(ic: InputConnection, separator: String): Boolean {
+        val ctx = readCtx(ic)
+        val word = ctx.word
+        if (word.length >= 3 && dict.autocorrect) {
+            val fixed = dict.correct(word, lang)
+            if (fixed != null && fixed != word) {
+                ic.deleteSurroundingText(word.length, 0)
+                ic.commitText(fixed, 1)
+                learnWord(ic, fixed, ctx.prev1, ctx.prev2)
+                Toast.makeText(
+                    applicationContext,
+                    "Исправлено: $word → $fixed",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return true
+            }
+        }
+        if (word.length >= 2) learnWord(ic, word, ctx.prev1, ctx.prev2)
+        return false
+    }
+
     private fun onSpace() {
         val ic = currentInputConnection ?: return
-        learnFromCursor()
+        autocorrectLastWord(ic, " ")
         ic.commitText(" ", 1)
-        if (shiftState == SHIFT_SHIFT) {
-            shiftState = SHIFT_NONE
-            updateShiftLabels()
-        }
-        updateSuggestions()
+        afterCommit()
     }
 
     private fun onPunctuation(symbol: String) {
         val ic = currentInputConnection ?: return
-        learnFromCursor()
+        autocorrectLastWord(ic, symbol)
         ic.commitText(symbol, 1)
-        updateSuggestions()
+        afterCommit()
     }
 
+    /** Enter вставляет перевод строки. */
     private fun onEnter() {
         val ic = currentInputConnection ?: return
-        learnFromCursor()
+        autocorrectLastWord(ic, "\n")
+        ic.commitText("\n", 1)
+        afterCommit()
+    }
+
+    /** Долгое нажатие на Enter — отправить (действие редактора) или скрыть клавиатуру. */
+    private fun onEnterSend() {
+        val ic = currentInputConnection ?: return
         val info = currentInputEditorInfo
         val action = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
         if (action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
             ic.performEditorAction(action)
         } else {
-            ic.commitText("\n", 1)
+            requestHideSelf(0)
         }
-        shiftState = SHIFT_NONE
-        updateShiftLabels()
         updateSuggestions()
     }
 
@@ -483,18 +573,20 @@ class KeyboardService : InputMethodService() {
         updateSuggestions()
     }
 
-    /** Долгое нажатие на Backspace — удалить предыдущее слово (два символа). */
+    /** Долгое нажатие на Backspace — удалить предыдущее слово. */
     private fun onBackspaceLong() {
         val ic = currentInputConnection ?: return
-        repeat(2) {
-            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
-            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
-        }
+        val before = ic.getTextBeforeCursor(64, 0)?.toString() ?: return
+        var end = before.length
+        while (end > 0 && before[end - 1].isWhitespace()) end--
+        var start = end
+        while (start > 0 && !before[start - 1].isWhitespace()) start--
+        val count = before.length - start
+        if (count > 0) ic.deleteSurroundingText(count, 0)
         updateSuggestions()
     }
 
     private fun onSwitchLanguage() {
-        // Запоминаем недописанное слово при переключении.
         learnFromCursor()
         lang = if (lang == "ru") "en" else "ru"
         dict.language = lang
@@ -508,6 +600,8 @@ class KeyboardService : InputMethodService() {
         val ic = currentInputConnection ?: return
         learnFromCursor()
         ic.commitText(text, 1)
+        shiftState = SHIFT_NONE
+        updateShiftLabels()
         updateSuggestions()
     }
 
@@ -517,89 +611,99 @@ class KeyboardService : InputMethodService() {
         val row = suggestRow ?: return
         val scroll = suggestScroll ?: return
         val ic = currentInputConnection
-        val before = ic?.getTextBeforeCursor(64, 0)?.toString() ?: ""
-        val prefix = trailingWord(before)
-        val prev = previousWord(before, prefix)
-        val suggestions = dict.suggest(prefix, prev, 3)
+        val ctx = if (ic != null) readCtx(ic) else Ctx("", "", null, null)
+        val suggestions = dict.suggest(ctx.word, ctx.prev1, ctx.prev2, lang, 5)
 
         row.removeAllViews()
-        if (suggestions.isEmpty()) {
-            scroll.visibility = View.GONE
-            return
-        }
         scroll.visibility = View.VISIBLE
         for (s in suggestions) {
             val tv = TextView(this).apply {
                 text = s
-                textSize = 16f
-                setTextColor(getColor(R.color.accent))
-                setBackgroundResource(R.drawable.bg_chip)
-                setPadding(dp(12), dp(6), dp(12), dp(6))
+                textSize = 18f
+                setTextColor(getColor(R.color.text))
+                setBackgroundResource(R.drawable.bg_chip_transparent)
+                setPadding(dp(12), dp(7), dp(12), dp(7))
                 isSingleLine = true
+                includeFontPadding = false
                 setOnClickListener {
                     vibrate(14L, VIBRATE_KEY)
                     onSuggestionTap(s)
                 }
             }
             val lp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
-            lp.setMargins(dp(3), 0, dp(3), 0)
             tv.layoutParams = lp
             row.addView(tv)
+        }
+        if (suggestions.isEmpty()) {
+            // Строка всегда имеет высоту, даже если подсказок нет.
+            val placeholder = TextView(this).apply {
+                text = " "
+                textSize = 18f
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+            }
+            row.addView(placeholder)
         }
     }
 
     private fun onSuggestionTap(word: String) {
         val ic = currentInputConnection ?: return
-        val before = ic.getTextBeforeCursor(64, 0)?.toString() ?: ""
-        val prefix = trailingWord(before)
-        val prev = previousWord(before, prefix)
-        if (prefix.isNotEmpty()) {
-            ic.deleteSurroundingText(prefix.length, 0)
+        val ctx = readCtx(ic)
+        if (ctx.word.isNotEmpty()) {
+            ic.deleteSurroundingText(ctx.word.length, 0)
         }
         ic.commitText("$word ", 1)
         dict.learn(word)
-        if (!prev.isNullOrEmpty()) dict.learnBigram(prev, word)
+        if (!ctx.prev1.isNullOrEmpty() && ctx.prev1.length >= 2) dict.learnBigram(ctx.prev1, word)
+        if (!ctx.prev1.isNullOrEmpty() && !ctx.prev2.isNullOrEmpty() && ctx.prev2.length >= 2) {
+            dict.learnTrigram(ctx.prev2, ctx.prev1, word)
+        }
         shiftState = SHIFT_NONE
         updateShiftLabels()
         updateSuggestions()
     }
 
-    private fun learnFromCursor() {
-        val ic = currentInputConnection ?: return
-        val before = ic.getTextBeforeCursor(64, 0)?.toString() ?: return
-        val word = trailingWord(before)
-        if (word.length >= 2) {
-            val prev = previousWord(before, word)
-            dict.learn(word)
-            if (!prev.isNullOrEmpty()) dict.learnBigram(prev, word)
+    // ---------- Быстрые вставки и буфер обмена ----------
+
+    private fun clipboardText(): String? {
+        return try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+            if (!cm.hasPrimaryClip()) return null
+            val clip = cm.primaryClip ?: return null
+            if (clip.itemCount == 0) return null
+            clip.getItemAt(0).coerceToText(this)?.toString()?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
         }
     }
-
-    private fun trailingWord(text: String): String {
-        var end = text.length
-        while (end > 0 && !isWordChar(text[end - 1])) end--
-        var start = end
-        while (start > 0 && isWordChar(text[start - 1])) start--
-        return text.substring(start, end)
-    }
-
-    private fun previousWord(text: String, current: String): String? {
-        var end = text.length - current.length
-        while (end > 0 && !isWordChar(text[end - 1])) end--
-        var start = end
-        while (start > 0 && isWordChar(text[start - 1])) start--
-        return if (start < end && end - start >= 2) text.substring(start, end) else null
-    }
-
-    private fun isWordChar(c: Char): Boolean = Character.isLetter(c) || c == '\''
-
-    // ---------- Быстрые вставки ----------
 
     private fun buildQuickRow() {
         val row = quickRow ?: return
         row.removeAllViews()
+
+        // Плашка вставки из буфера обмена.
+        val clip = clipboardText()
+        val label = if (clip != null) {
+            val preview = clip.replace("\n", " ").trim().take(16)
+            "📋 $preview"
+        } else {
+            "📋 Буфер"
+        }
+        val clipChip = makeChip(label, isAddButton = true) {
+            val text = clipboardText()
+            if (text == null) {
+                Toast.makeText(applicationContext, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
+            } else {
+                insertText(text)
+            }
+        }
+        clipChip.setOnLongClickListener {
+            buildQuickRow()
+            true
+        }
+        row.addView(clipChip)
+
         for (text in quickInserts) {
             row.addView(makeChip(text, isAddButton = false) { insertText(text) })
         }
@@ -728,7 +832,6 @@ class KeyboardService : InputMethodService() {
 
     /**
      * Диалог из IME должен быть отдельным окном ввода, иначе Android его заблокирует.
-     * Клавиатура при этом остаётся видимой и может печатать в поле диалога.
      */
     private fun AlertDialog.disableAutoKeyboardShow() {
         window?.setType(WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG)

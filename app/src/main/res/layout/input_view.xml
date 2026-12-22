@@ -5,27 +5,28 @@
     android:background="@color/bg"
     android:orientation="vertical">
 
-    <!-- Предиктивные подсказки -->
+    <!-- Строка предиктивных подсказок: всегда видима, фиксированная высота -->
     <HorizontalScrollView
         android:id="@+id/suggestScroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@color/panel"
         android:fillViewport="true"
-        android:scrollbars="none"
-        android:visibility="gone">
+        android:minHeight="42dp"
+        android:scrollbars="none">
 
         <LinearLayout
             android:id="@+id/suggestRow"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_height="match_parent"
             android:gravity="center_vertical"
+            android:minHeight="42dp"
             android:orientation="horizontal"
             android:paddingHorizontal="6dp"
             android:paddingVertical="4dp" />
     </HorizontalScrollView>
 
-    <!-- Верхний ряд быстрых вставок для ролевых чатов -->
+    <!-- Верхний ряд быстрых вставок и буфера обмена -->
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -46,6 +47,7 @@
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:background="@color/panel"
         android:scrollbars="none">
 
         <LinearLayout

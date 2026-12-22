@@ -11,6 +11,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 
 class MainActivity : Activity() {
@@ -34,7 +35,7 @@ class MainActivity : Activity() {
         })
 
         content.addView(TextView(this).apply {
-            text = "Тёмная клавиатура для ролевых чатов: русский и английский, быстрые вставки, закреплённые плашки и подсказки слов."
+            text = "Тёмная клавиатура для ролевых чатов: русский и английский, быстрые вставки, закреплённые плашки, подсказки слов и автокоррекция."
             textSize = 15f
             setTextColor(getColor(R.color.text_dim))
             setPadding(0, dp(8), 0, dp(20))
@@ -69,6 +70,29 @@ class MainActivity : Activity() {
             }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)).apply {
             topMargin = dp(10)
+        })
+
+        val prefs = getSharedPreferences("keyboard_prefs", MODE_PRIVATE)
+        content.addView(TextView(this).apply {
+            text = "Автокоррекция"
+            textSize = 16f
+            setTextColor(getColor(R.color.text))
+            setPadding(0, dp(18), 0, 0)
+        })
+        content.addView(TextView(this).apply {
+            text = "Исправляет опечатки при вводе пробела или знака препинания. Имена с заглавной буквы и выученные слова не меняются."
+            textSize = 13f
+            setTextColor(getColor(R.color.text_dim))
+            setPadding(0, dp(2), 0, dp(6))
+        })
+        content.addView(Switch(this).apply {
+            text = "Автокоррекция включена"
+            textSize = 16f
+            setTextColor(getColor(R.color.text))
+            isChecked = prefs.getBoolean("autocorrect", true)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("autocorrect", checked).apply()
+            }
         })
 
         val scroll = ScrollView(this).apply {
