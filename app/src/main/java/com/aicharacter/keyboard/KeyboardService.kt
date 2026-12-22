@@ -2,13 +2,19 @@ package com.aicharacter.keyboard
 
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.content.Context
 import android.graphics.Typeface
 import android.inputmethodservice.InputMethodService
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.text.InputType
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -36,6 +42,7 @@ class KeyboardService : InputMethodService() {
     private var shiftState = SHIFT_NONE
 
     private var lang: String = "ru"
+    private var vibrator: Vibrator? = null
 
     private data class LetterKey(
         val view: View,
@@ -88,6 +95,12 @@ class KeyboardService : InputMethodService() {
         super.onCreate()
         dict = Dictionary(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
         lang = dict.language
+        vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
     }
 
     override fun onCreateInputView(): View {
@@ -115,6 +128,17 @@ class KeyboardService : InputMethodService() {
     override fun onEvaluateFullscreenMode(): Boolean = false
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    /** Короткий виброотклик. Амплитуда 0–255. */
+    private fun vibrate(durationMs: Long, amplitude: Int) {
+        val v = vibrator ?: return
+        try {
+            if (!v.hasVibrator()) return
+            @Suppress("DEPRECATION")
+            v.vibrate(VibrationEffect.createOneShot(durationMs, amplitude.coerceIn(1, 255)))
+        } catch (_: Exception) {
+        }
+    }
 
     // ---------- Клавиатура ----------
 
@@ -211,12 +235,26 @@ class KeyboardService : InputMethodService() {
         ))
         container.addView(row3)
 
-        // Ряд 5: пробел во всю ширину (как длинный пробел на компьютере).
-        val row4 = newRow()
+        // Ряд 5: курсор влево, высокий пробел, курсор вправо.
+        // Высота пробела увеличена, чтобы вся клавиатура была выше.
+        val row4 = newRow().apply { gravity = Gravity.CENTER_VERTICAL }
         row4.addView(makeKey(
-            main = if (lang == "ru") "Пробел" else "Space", alt = null, weight = 1f,
+            main = "◀", alt = null, weight = 1f,
+            bgRes = R.drawable.bg_key_special, mainSizeSp = 18f, bold = true,
+            heightDp = 46,
+            onClick = { onCursorMove(-1) }
+        ))
+        row4.addView(makeKey(
+            main = if (lang == "ru") "Пробел" else "Space", alt = null, weight = 3f,
             bgRes = R.drawable.bg_key, mainSizeSp = 15f, bold = true,
+            heightDp = 64,
             onClick = { onSpace() }
+        ))
+        row4.addView(makeKey(
+            main = "▶", alt = null, weight = 1f,
+            bgRes = R.drawable.bg_key_special, mainSizeSp = 18f, bold = true,
+            heightDp = 46,
+            onClick = { onCursorMove(1) }
         ))
         container.addView(row4)
 
@@ -246,6 +284,7 @@ class KeyboardService : InputMethodService() {
         mainSizeSp: Float,
         bold: Boolean,
         textColor: Int = 0xFFFFFFFF.toInt(),
+        heightDp: Int = 46,
         onClick: () -> Unit,
         onLongClick: (() -> Unit)? = null
     ): FrameLayout {
@@ -291,20 +330,46 @@ class KeyboardService : InputMethodService() {
 
         key.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            vibrate(14L, VIBRATE_KEY)
             onClick()
         }
         if (onLongClick != null) {
             key.setOnLongClickListener {
                 it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                vibrate(28L, VIBRATE_LONG)
                 onLongClick()
                 true
             }
         }
 
-        val lp = LinearLayout.LayoutParams(0, dp(46), weight)
+        // Увеличение клавиши при касании.
+        key.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate().scaleX(1.08f).scaleY(1.08f).setDuration(50).start()
+                    v.translationZ = dp(4).toFloat()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(70).start()
+                    v.translationZ = 0f
+                }
+            }
+            false
+        }
+
+        val lp = LinearLayout.LayoutParams(0, dp(heightDp), weight)
         lp.setMargins(dp(2), dp(3), dp(2), 0)
         key.layoutParams = lp
         return key
+    }
+
+    /** Стрелки курсора: сдвигают курсор на один символ влево или вправо. */
+    private fun onCursorMove(direction: Int) {
+        val ic = currentInputConnection ?: return
+        val code = if (direction < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        updateSuggestions()
     }
 
     private fun updateShiftLabels() {
@@ -471,7 +536,10 @@ class KeyboardService : InputMethodService() {
                 setBackgroundResource(R.drawable.bg_chip)
                 setPadding(dp(12), dp(6), dp(12), dp(6))
                 isSingleLine = true
-                setOnClickListener { onSuggestionTap(s) }
+                setOnClickListener {
+                    vibrate(14L, VIBRATE_KEY)
+                    onSuggestionTap(s)
+                }
             }
             val lp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -561,7 +629,10 @@ class KeyboardService : InputMethodService() {
             setBackgroundResource(if (isAddButton) R.drawable.bg_chip_accent else R.drawable.bg_chip)
             setPadding(dp(12), dp(6), dp(12), dp(6))
             isSingleLine = true
-            setOnClickListener { onClick() }
+            setOnClickListener {
+                vibrate(14L, VIBRATE_KEY)
+                onClick()
+            }
         }
         val lp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -669,5 +740,7 @@ class KeyboardService : InputMethodService() {
         private const val SHIFT_NONE = 0
         private const val SHIFT_SHIFT = 1
         private const val SHIFT_CAPS = 2
+        private const val VIBRATE_KEY = 60
+        private const val VIBRATE_LONG = 140
     }
 }

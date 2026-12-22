@@ -128,22 +128,23 @@ class Dictionary(private val prefs: SharedPreferences) {
             if (prev != null) {
                 bigrams[prev]?.let { map ->
                     for ((w, count) in map) {
-                        if (w.startsWith(lower) && scores.containsKey(w)) {
-                            scores[w] = scores[w]!! + count * 18.0
+                        if (w != lower && w.startsWith(lower)) {
+                            val bonus = count * 18.0
+                            scores[w] = (scores[w] ?: 10.0) + bonus
                         }
                     }
                 }
             }
-            val recentIdx = recent.indexOfFirst { it.startsWith(lower) }
-            if (recentIdx >= 0) {
-                val w = recent[recentIdx]
-                if (scores.containsKey(w)) scores[w] = scores[w]!! + 8.0
+            for ((idx, w) in recent.withIndex()) {
+                if (idx >= MAX_RECENT) break
+                if (w != lower && w.startsWith(lower)) {
+                    scores[w] = (scores[w] ?: 8.0) + 8.0 - idx * 0.05
+                }
             }
-            val out = scores.entries
+            return scores.entries
                 .sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key.length })
                 .take(limit)
                 .map { adaptCase(it.key, prefix) }
-            if (out.isNotEmpty()) return out
         }
 
         // Пустой префикс: следующее слово по биграмме или недавние слова.
