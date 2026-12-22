@@ -6,6 +6,7 @@ import android.graphics.Typeface
 import android.inputmethodservice.InputMethodService
 import android.text.InputType
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
@@ -29,26 +30,58 @@ class KeyboardService : InputMethodService() {
     private var suggestRow: LinearLayout? = null
     private var suggestScroll: HorizontalScrollView? = null
 
-    private val letterButtons = ArrayList<Button>()
-    private var shiftButton: Button? = null
+    private val letterKeys = ArrayList<LetterKey>()
+    private var shiftKey: FrameLayout? = null
+    private var shiftLabel: TextView? = null
     private var shiftState = SHIFT_NONE
 
     private var lang: String = "ru"
+
+    private data class LetterKey(
+        val view: View,
+        val label: TextView,
+        val lower: String,
+        val alt: String?
+    )
 
     private val quickInserts = listOf(
         "*", "(", ")", "((OOC: ))", "• • •", "«спустя некоторое время»", "—"
     )
 
+    /** Верхний ряд: цифры 1–0, по долгому нажатию — символы. */
+    private val digitRow = listOf(
+        "1" to "!", "2" to "@", "3" to "#", "4" to "$", "5" to "%",
+        "6" to "^", "7" to "&", "8" to "*", "9" to "(", "0" to ")"
+    )
+
     private val ruRows = listOf(
-        "й ц у к е н г ш щ з х ъ",
-        "ф ы в а п р о л д ж э",
-        "я ч с м и т ь б ю"
+        listOf(
+            "й" to "%", "ц" to "\\", "у" to "|", "к" to "=", "е" to "[", "н" to "]",
+            "г" to "{", "ш" to "}", "щ" to "€", "з" to "/", "х" to ":", "ъ" to "?"
+        ),
+        listOf(
+            "ф" to "@", "ы" to "#", "в" to "₽", "а" to "-", "п" to "&", "р" to "~",
+            "о" to "+", "л" to "!", "д" to "?", "ж" to "*", "э" to ";"
+        ),
+        listOf(
+            "я" to "!", "ч" to "\"", "с" to ":", "м" to ";", "и" to ",", "т" to ".",
+            "ь" to "/", "б" to "(", "ю" to ")"
+        )
     )
 
     private val enRows = listOf(
-        "q w e r t y u i o p",
-        "a s d f g h j k l",
-        "z x c v b n m"
+        listOf(
+            "q" to "@", "w" to "#", "e" to "$", "r" to "%", "t" to "&", "y" to "*",
+            "u" to "(", "i" to ")", "o" to "-", "p" to "+"
+        ),
+        listOf(
+            "a" to "~", "s" to "!", "d" to "?", "f" to "/", "g" to ":", "h" to ";",
+            "j" to "\"", "k" to "'", "l" to "\\"
+        ),
+        listOf(
+            "z" to "[", "x" to "]", "c" to "{", "v" to "}", "b" to "<", "n" to ">",
+            "m" to "|"
+        )
     )
 
     override fun onCreate() {
@@ -85,117 +118,205 @@ class KeyboardService : InputMethodService() {
 
     // ---------- Клавиатура ----------
 
+    private fun newRow(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+    }
+
     private fun buildKeyboard() {
         val container = keyboardContainer ?: return
         container.removeAllViews()
-        letterButtons.clear()
-        shiftButton = null
+        letterKeys.clear()
+        shiftKey = null
+        shiftLabel = null
 
         val rows = if (lang == "ru") ruRows else enRows
 
-        // Ряды с буквами
-        for (rowStr in rows) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            }
-            for (ch in rowStr.split(" ")) {
-                val b = makeKey(ch, 1f, R.drawable.bg_key, 20f)
-                b.setOnClickListener { onLetter(ch) }
-                letterButtons.add(b)
-                row.addView(b)
-            }
-            container.addView(row)
+        // Ряд 1: цифры 1–0 + Backspace (как верхний ряд на компьютере).
+        val digits = newRow()
+        for ((main, alt) in digitRow) {
+            digits.addView(makeKey(
+                main = main, alt = alt, weight = 1f,
+                bgRes = R.drawable.bg_key, mainSizeSp = 20f, bold = true,
+                onClick = { onDigit(main) },
+                onLongClick = { onAlt(alt) }
+            ))
         }
+        digits.addView(makeKey(
+            main = "⌫", alt = null, weight = 1f,
+            bgRes = R.drawable.bg_key_special, mainSizeSp = 20f, bold = true,
+            onClick = { onBackspace() },
+            onLongClick = { onBackspaceLong() }
+        ))
+        container.addView(digits)
 
-        // Третий ряд: Shift + буквы + Backspace
-        val row3 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+        // Ряд 2: QWERTY / ЙЦУКЕН, первая буквенная строка.
+        val row1 = newRow()
+        for ((main, alt) in rows[0]) {
+            val key = makeLetterKey(main, alt)
+            letterKeys.add(key)
+            row1.addView(key.view)
         }
-        shiftButton = makeKey("⇧", 1.5f, R.drawable.bg_key_special, 20f).also { b ->
-            b.setOnClickListener { onShift() }
+        container.addView(row1)
+
+        // Ряд 3: переключатель языка (слева, как Caps) + вторая строка букв + Enter.
+        val row2 = newRow()
+        row2.addView(makeKey(
+            main = if (lang == "ru") "РУ" else "EN", alt = null, weight = 1f,
+            bgRes = R.drawable.bg_key_accent, mainSizeSp = 15f, bold = true,
+            textColor = 0xFFFFFFFF.toInt(),
+            onClick = { onSwitchLanguage() }
+        ))
+        for ((main, alt) in rows[1]) {
+            val key = makeLetterKey(main, alt)
+            letterKeys.add(key)
+            row2.addView(key.view)
         }
-        row3.addView(shiftButton)
-        for (ch in rows[2].split(" ")) {
-            val b = makeKey(ch, 1f, R.drawable.bg_key, 20f)
-            b.setOnClickListener { onLetter(ch) }
-            letterButtons.add(b)
-            row3.addView(b)
+        row2.addView(makeKey(
+            main = "⏎", alt = null, weight = 1f,
+            bgRes = R.drawable.bg_key_accent, mainSizeSp = 20f, bold = true,
+            textColor = 0xFFFFFFFF.toInt(),
+            onClick = { onEnter() }
+        ))
+        container.addView(row2)
+
+        // Ряд 4: Shift/Caps (слева) + третья строка букв + запятая и точка.
+        val row3 = newRow()
+        val shiftView = makeKey(
+            main = "⇧", alt = null, weight = 1f,
+            bgRes = R.drawable.bg_key_special, mainSizeSp = 21f, bold = true,
+            onClick = { onShift() }
+        )
+        shiftKey = shiftView
+        shiftLabel = shiftView.getChildAt(0) as TextView
+        row3.addView(shiftView)
+        for ((main, alt) in rows[2]) {
+            val key = makeLetterKey(main, alt)
+            letterKeys.add(key)
+            row3.addView(key.view)
         }
-        row3.addView(makeKey("⌫", 1.5f, R.drawable.bg_key_special, 20f).also { b ->
-            b.setOnClickListener { onBackspace() }
-            b.setOnLongClickListener { onBackspaceLong(); true }
-        })
+        row3.addView(makeKey(
+            main = ",", alt = "?", weight = 1f,
+            bgRes = R.drawable.bg_key_special, mainSizeSp = 20f, bold = true,
+            onClick = { onPunctuation(",") },
+            onLongClick = { onAlt("?") }
+        ))
+        row3.addView(makeKey(
+            main = ".", alt = "!", weight = 1f,
+            bgRes = R.drawable.bg_key_special, mainSizeSp = 20f, bold = true,
+            onClick = { onPunctuation(".") },
+            onLongClick = { onAlt("!") }
+        ))
         container.addView(row3)
 
-        // Нижний ряд: язык, запятая, пробел, точка, ввод
-        val row4 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        row4.addView(makeKey(if (lang == "ru") "РУ" else "EN", 1.5f, R.drawable.bg_key_accent, 16f).also { b ->
-            b.setTextColor(0xFFFFFFFF.toInt())
-            b.setOnClickListener { onSwitchLanguage() }
-        })
-        row4.addView(makeKey(",", 1f, R.drawable.bg_key_special, 22f).also { b ->
-            b.setOnClickListener { onPunctuation(",") }
-        })
-        row4.addView(makeKey(if (lang == "ru") "Пробел" else "Space", 4.5f, R.drawable.bg_key, 15f).also { b ->
-            b.setOnClickListener { onSpace() }
-        })
-        row4.addView(makeKey(".", 1f, R.drawable.bg_key_special, 22f).also { b ->
-            b.setOnClickListener { onPunctuation(".") }
-        })
-        row4.addView(makeKey("⏎", 1.5f, R.drawable.bg_key_accent, 20f).also { b ->
-            b.setTextColor(0xFFFFFFFF.toInt())
-            b.setOnClickListener { onEnter() }
-        })
+        // Ряд 5: пробел во всю ширину (как длинный пробел на компьютере).
+        val row4 = newRow()
+        row4.addView(makeKey(
+            main = if (lang == "ru") "Пробел" else "Space", alt = null, weight = 1f,
+            bgRes = R.drawable.bg_key, mainSizeSp = 15f, bold = true,
+            onClick = { onSpace() }
+        ))
         container.addView(row4)
 
         updateShiftLabels()
     }
 
-    private fun makeKey(label: String, weight: Float, bgRes: Int, textSizeSp: Float): Button {
-        val b = Button(this)
-        b.text = label
-        b.textSize = textSizeSp
-        b.setTextColor(getColor(R.color.text))
-        b.isAllCaps = false
-        b.includeFontPadding = false
-        b.gravity = Gravity.CENTER
-        b.minWidth = 0
-        b.minHeight = 0
-        b.setPadding(0, 0, 0, 0)
-        b.isSingleLine = true
-        b.typeface = Typeface.DEFAULT
-        b.setBackgroundResource(bgRes)
+    private fun makeLetterKey(lower: String, alt: String?): LetterKey {
+        val keyView = makeKey(
+            main = lower, alt = alt, weight = 1f,
+            bgRes = R.drawable.bg_key, mainSizeSp = 21f, bold = true,
+            onClick = { onLetter(lower) },
+            onLongClick = { onAlt(alt) }
+        )
+        val label = keyView.getChildAt(0) as TextView
+        return LetterKey(keyView, label, lower, alt)
+    }
+
+    /**
+     * Клавиша с основным символом по центру (жирный белый) и
+     * дополнительным символом второго слоя в правом верхнем углу (тонкий шрифт).
+     */
+    private fun makeKey(
+        main: String,
+        alt: String?,
+        weight: Float,
+        bgRes: Int,
+        mainSizeSp: Float,
+        bold: Boolean,
+        textColor: Int = 0xFFFFFFFF.toInt(),
+        onClick: () -> Unit,
+        onLongClick: (() -> Unit)? = null
+    ): FrameLayout {
+        val key = FrameLayout(this).apply {
+            setBackgroundResource(bgRes)
+            isClickable = true
+            isFocusable = true
+            setPadding(0, 0, 0, 0)
+        }
+
+        val label = TextView(this).apply {
+            text = main
+            textSize = mainSizeSp
+            setTextColor(textColor)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            isSingleLine = true
+            typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+        key.addView(label, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            Gravity.CENTER
+        ))
+
+        if (!alt.isNullOrEmpty()) {
+            val altView = TextView(this).apply {
+                text = alt
+                textSize = 11f
+                setTextColor(getColor(R.color.text_alt))
+                includeFontPadding = false
+                isSingleLine = true
+                typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+            }
+            val lp = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            )
+            lp.setMargins(0, dp(3), dp(5), 0)
+            key.addView(altView, lp)
+        }
+
+        key.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            onClick()
+        }
+        if (onLongClick != null) {
+            key.setOnLongClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                onLongClick()
+                true
+            }
+        }
+
         val lp = LinearLayout.LayoutParams(0, dp(46), weight)
         lp.setMargins(dp(2), dp(3), dp(2), 0)
-        b.layoutParams = lp
-        return b
+        key.layoutParams = lp
+        return key
     }
 
     private fun updateShiftLabels() {
-        val rows = if (lang == "ru") ruRows else enRows
-        val chars = rows.flatMap { it.split(" ") }
         val upper = shiftState != SHIFT_NONE
-        for (i in letterButtons.indices) {
-            val ch = chars.getOrNull(i) ?: continue
-            letterButtons[i].text = if (upper) ch.uppercase() else ch
+        for (key in letterKeys) {
+            key.label.text = if (upper) key.lower.uppercase() else key.lower
         }
-        shiftButton?.text = when (shiftState) {
-            SHIFT_SHIFT -> "⇧"
-            SHIFT_CAPS -> "⇪"
-            else -> "⇧"
-        }
-        shiftButton?.alpha = if (shiftState == SHIFT_NONE) 1f else 0.75f
+        shiftLabel?.text = if (shiftState == SHIFT_CAPS) "⇪" else "⇧"
+        // Активный Shift/Caps явно выделяется фиолетовым фоном.
+        shiftKey?.setBackgroundResource(
+            if (shiftState == SHIFT_NONE) R.drawable.bg_key_special else R.drawable.bg_key_accent
+        )
     }
 
     // ---------- Ввод ----------
@@ -204,6 +325,30 @@ class KeyboardService : InputMethodService() {
         val ic = currentInputConnection ?: return
         val text = if (shiftState != SHIFT_NONE) ch.uppercase() else ch
         ic.commitText(text, 1)
+        if (shiftState == SHIFT_SHIFT) {
+            shiftState = SHIFT_NONE
+            updateShiftLabels()
+        }
+        updateSuggestions()
+    }
+
+    private fun onDigit(digit: String) {
+        val ic = currentInputConnection ?: return
+        learnFromCursor()
+        ic.commitText(digit, 1)
+        if (shiftState == SHIFT_SHIFT) {
+            shiftState = SHIFT_NONE
+            updateShiftLabels()
+        }
+        updateSuggestions()
+    }
+
+    /** Второй слой: долгое нажатие вставляет альтернативный символ клавиши. */
+    private fun onAlt(symbol: String?) {
+        if (symbol.isNullOrEmpty()) return
+        val ic = currentInputConnection ?: return
+        learnFromCursor()
+        ic.commitText(symbol, 1)
         if (shiftState == SHIFT_SHIFT) {
             shiftState = SHIFT_NONE
             updateShiftLabels()
@@ -248,6 +393,8 @@ class KeyboardService : InputMethodService() {
         } else {
             ic.commitText("\n", 1)
         }
+        shiftState = SHIFT_NONE
+        updateShiftLabels()
         updateSuggestions()
     }
 
@@ -271,13 +418,13 @@ class KeyboardService : InputMethodService() {
         updateSuggestions()
     }
 
-    /** Долгое нажатие на Backspace — удалить предыдущее слово. */
+    /** Долгое нажатие на Backspace — удалить предыдущее слово (два символа). */
     private fun onBackspaceLong() {
         val ic = currentInputConnection ?: return
-        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
-        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
-        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
-        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+        repeat(2) {
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+        }
         updateSuggestions()
     }
 
@@ -398,7 +545,7 @@ class KeyboardService : InputMethodService() {
         for (text in dict.getPinned()) {
             val chip = makeChip(text, isAddButton = false) { insertText(text) }
             chip.setOnLongClickListener {
-                showDeletePinnedDialog(text)
+                showEditPinnedDialog(text)
                 true
             }
             row.addView(chip)
@@ -426,26 +573,11 @@ class KeyboardService : InputMethodService() {
 
     @SuppressLint("SetTextI18n")
     private fun showAddPinnedDialog() {
-        val input = EditText(this).apply {
-            hint = "Фраза или символ"
-            inputType = InputType.TYPE_CLASS_TEXT
-            setSingleLine(true)
-            setTextColor(getColor(R.color.text))
-            setHintTextColor(getColor(R.color.text_dim))
-        }
-        val wrapper = FrameLayout(this).apply {
-            setPadding(dp(20), dp(8), dp(20), 0)
-            addView(
-                input,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            )
-        }
+        val input = makeDialogInput("Фраза или символ", "")
 
         val dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("Закрепить плашку")
-            .setView(wrapper)
+            .setView(wrapDialogView(input))
             .setPositiveButton("Закрепить", null)
             .setNegativeButton("Отмена", null)
             .create()
@@ -467,19 +599,61 @@ class KeyboardService : InputMethodService() {
         dialog.show()
     }
 
-    private fun showDeletePinnedDialog(text: String) {
+    /** Редактирование закреплённой плашки: изменить текст или убрать. */
+    private fun showEditPinnedDialog(oldText: String) {
+        val input = makeDialogInput("Фраза или символ", oldText)
+
         val dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("Убрать плашку?")
-            .setMessage(text)
-            .setPositiveButton("Убрать") { _, _ ->
-                dict.removePinned(text)
-                buildPinnedRow()
-            }
+            .setTitle("Изменить плашку")
+            .setView(wrapDialogView(input))
+            .setPositiveButton("Сохранить", null)
+            .setNeutralButton("Убрать", null)
             .setNegativeButton("Отмена", null)
             .create()
+
         dialog.disableAutoKeyboardShow()
+        dialog.setOnShowListener {
+            input.requestFocus()
+            input.setSelection(input.text.length)
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val text = input.text.toString().trim()
+                if (text.isEmpty()) {
+                    input.error = "Введите текст"
+                } else {
+                    dict.updatePinned(oldText, text)
+                    buildPinnedRow()
+                    dialog.dismiss()
+                }
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                dict.removePinned(oldText)
+                buildPinnedRow()
+                dialog.dismiss()
+            }
+        }
         dialog.show()
     }
+
+    private fun makeDialogInput(hintText: String, initial: String): EditText =
+        EditText(this).apply {
+            hint = hintText
+            inputType = InputType.TYPE_CLASS_TEXT
+            setSingleLine(true)
+            setTextColor(getColor(R.color.text))
+            setHintTextColor(getColor(R.color.text_dim))
+            setText(initial)
+        }
+
+    private fun wrapDialogView(view: View): View =
+        FrameLayout(this).apply {
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(
+                view,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
 
     /**
      * Диалог из IME должен быть отдельным окном ввода, иначе Android его заблокирует.

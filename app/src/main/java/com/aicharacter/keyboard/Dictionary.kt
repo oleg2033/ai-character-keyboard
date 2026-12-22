@@ -199,6 +199,18 @@ class Dictionary(private val prefs: SharedPreferences) {
         return true
     }
 
+    fun updatePinned(oldText: String, newText: String): Boolean {
+        val clean = newText.trim()
+        if (clean.isEmpty()) return false
+        val list = getPinned().toMutableList()
+        val index = list.indexOf(oldText)
+        if (index < 0) return false
+        if (clean != oldText && list.contains(clean)) return false
+        list[index] = clean
+        savePinned(list)
+        return true
+    }
+
     fun removePinned(text: String) {
         val list = getPinned().toMutableList()
         list.remove(text)
