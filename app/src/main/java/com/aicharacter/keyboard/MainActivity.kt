@@ -9,10 +9,13 @@ import android.view.Gravity
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 
 class MainActivity : Activity() {
 
@@ -94,6 +97,106 @@ class MainActivity : Activity() {
                 prefs.edit().putBoolean("autocorrect", checked).apply()
             }
         })
+
+        // Имена персонажей для быстрых плашек и подсказок.
+        content.addView(TextView(this).apply {
+            text = "Имена персонажей"
+            textSize = 16f
+            setTextColor(getColor(R.color.text))
+            setPadding(0, dp(18), 0, 0)
+        })
+        content.addView(TextView(this).apply {
+            text = "Через запятую. Имена показываются плашками на клавиатуре и подсказываются первыми. Их не меняет автокоррекция."
+            textSize = 13f
+            setTextColor(getColor(R.color.text_dim))
+            setPadding(0, dp(2), 0, dp(6))
+        })
+        val namesInput = EditText(this).apply {
+            hint = "Санька, Олег, Димка, Сёма"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            setSingleLine(true)
+            textSize = 16f
+            setTextColor(getColor(R.color.text))
+            setHintTextColor(getColor(R.color.text_dim))
+            setText(prefs.getString("character_names", Dictionary.DEFAULT_NAMES) ?: Dictionary.DEFAULT_NAMES)
+        }
+        content.addView(namesInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        content.addView(Button(this).apply {
+            text = "Сохранить имена"
+            isAllCaps = false
+            textSize = 15f
+            setTextColor(getColor(R.color.text))
+            setBackgroundResource(R.drawable.bg_key)
+            setOnClickListener {
+                prefs.edit().putString("character_names", namesInput.text.toString()).apply()
+                Toast.makeText(this@MainActivity, "Имена сохранены", Toast.LENGTH_SHORT).show()
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)).apply {
+            topMargin = dp(8)
+        })
+
+        // Размер клавиш и шрифта.
+        content.addView(TextView(this).apply {
+            text = "Размер клавиатуры"
+            textSize = 16f
+            setTextColor(getColor(R.color.text))
+            setPadding(0, dp(18), 0, 0)
+        })
+        content.addView(TextView(this).apply {
+            text = "Изменения применяются при следующем открытии клавиатуры."
+            textSize = 13f
+            setTextColor(getColor(R.color.text_dim))
+            setPadding(0, dp(2), 0, dp(6))
+        })
+
+        val defaultHeight = 46
+        val minHeight = 34
+        val maxHeight = 72
+        val heightLabel = TextView(this).apply {
+            textSize = 15f
+            setTextColor(getColor(R.color.text))
+        }
+        val savedHeight = prefs.getInt("key_height_dp", defaultHeight).coerceIn(minHeight, maxHeight)
+        heightLabel.text = "Высота клавиш: $savedHeight dp"
+        content.addView(heightLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+        val heightSeek = SeekBar(this).apply {
+            max = maxHeight - minHeight
+            progress = savedHeight - minHeight
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val value = minHeight + progress
+                    heightLabel.text = "Высота клавиш: $value dp"
+                    prefs.edit().putInt("key_height_dp", value).apply()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        content.addView(heightSeek, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val minFont = 75
+        val maxFont = 150
+        val fontLabel = TextView(this).apply {
+            textSize = 15f
+            setTextColor(getColor(R.color.text))
+        }
+        val savedFont = prefs.getInt("font_percent", 100).coerceIn(minFont, maxFont)
+        fontLabel.text = "Размер шрифта: $savedFont%"
+        content.addView(fontLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+        val fontSeek = SeekBar(this).apply {
+            max = maxFont - minFont
+            progress = savedFont - minFont
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val value = ((minFont + progress) / 5) * 5
+                    fontLabel.text = "Размер шрифта: $value%"
+                    prefs.edit().putInt("font_percent", value).apply()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        content.addView(fontSeek, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(getColor(R.color.bg))

@@ -7,6 +7,8 @@ import android.content.Context
 import android.graphics.Typeface
 import android.inputmethodservice.InputMethodService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -35,6 +37,7 @@ class KeyboardService : InputMethodService() {
     private var keyboardContainer: LinearLayout? = null
     private var quickRow: LinearLayout? = null
     private var pinnedRow: LinearLayout? = null
+    private var actionRow: LinearLayout? = null
     private var suggestRow: LinearLayout? = null
     private var suggestScroll: HorizontalScrollView? = null
 
@@ -45,6 +48,12 @@ class KeyboardService : InputMethodService() {
 
     private var lang: String = "ru"
     private var vibrator: Vibrator? = null
+
+    private var keyHeightDp = 46
+    private var fontScale = 1f
+    private var pendingUndo: PendingUndo? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { onClipboardChanged() }
 
     private data class LetterKey(
         val view: View,
@@ -60,8 +69,16 @@ class KeyboardService : InputMethodService() {
         val prev2: String?
     )
 
+    private data class PendingUndo(val original: String, val fixed: String)
+
     private val quickInserts = listOf(
         "*", "(", ")", "((OOC: ))", "• • •", "«спустя некоторое время»", "—"
+    )
+
+    /** Шаблоны действий для ролевых сцен: вставка в один тап. */
+    private val actionTemplates = listOf(
+        "*улыбнулся*", "*вздохнул*", "*покраснел*", "*кивнул*", "*засмеялся*",
+        "*нахмурился*", "*усмехнулся*", "*пожал плечами*", "*обнял*", "*отвернулся*"
     )
 
     /** Верхний ряд: цифры 1–0, по долгому нажатию — символы. */
@@ -102,14 +119,34 @@ class KeyboardService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
-        dict = Dictionary(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))
+        dict = Dictionary(getSharedPreferences(PREFS_NAME, MODE_PRIVATE), applicationContext)
         lang = dict.language
+        loadSizingPrefs()
         vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
         } else {
             @Suppress("DEPRECATION")
             getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
         }
+        try {
+            (getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+                ?.addPrimaryClipChangedListener(clipListener)
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onDestroy() {
+        try {
+            (getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+                ?.removePrimaryClipChangedListener(clipListener)
+        } catch (_: Exception) {
+        }
+        super.onDestroy()
+    }
+
+    private fun loadSizingPrefs() {
+        keyHeightDp = dict.keyHeightDp
+        fontScale = dict.fontPercent / 100f
     }
 
     override fun onCreateInputView(): View {
@@ -117,13 +154,15 @@ class KeyboardService : InputMethodService() {
         keyboardContainer = root.findViewById(R.id.keyboardContainer)
         quickRow = root.findViewById(R.id.quickRow)
         pinnedRow = root.findViewById(R.id.pinnedRow)
+        actionRow = root.findViewById(R.id.actionRow)
         suggestRow = root.findViewById(R.id.suggestRow)
         suggestScroll = root.findViewById(R.id.suggestScroll)
 
         // Строка подсказок всегда видима.
         suggestScroll?.visibility = View.VISIBLE
+        buildActionRow()
         buildQuickRow()
-        buildPinnedRow()
+        syncClipboard()
         buildKeyboard()
         updateSuggestions()
         return root
@@ -131,15 +170,18 @@ class KeyboardService : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        pendingUndo = null
+        loadSizingPrefs()
         shiftState = SHIFT_NONE
-        updateShiftLabels()
+        buildKeyboard()
         buildQuickRow()
-        buildPinnedRow()
+        syncClipboard()
         updateSuggestions()
     }
 
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         super.onStartInput(info, restarting)
+        pendingUndo = null
         shiftState = SHIFT_NONE
         updateShiftLabels()
         updateSuggestions()
@@ -240,7 +282,7 @@ class KeyboardService : InputMethodService() {
             bgRes = R.drawable.bg_key_special, mainSizeSp = 20f, bold = true,
             textColor = 0xFFFFFFFF.toInt(),
             onClick = { onEnter() },
-            onLongClick = { onEnterSend() }
+            onLongClick = { onEnterLong() }
         ))
         container.addView(row2)
 
@@ -278,19 +320,19 @@ class KeyboardService : InputMethodService() {
         row4.addView(makeKey(
             main = "◀", alt = null, weight = 1f,
             bgRes = R.drawable.bg_key_special, mainSizeSp = 18f, bold = true,
-            heightDp = 46,
+            heightDp = keyHeightDp,
             onClick = { onCursorMove(-1) }
         ))
         row4.addView(makeKey(
             main = if (lang == "ru") "Пробел" else "Space", alt = null, weight = 3f,
             bgRes = R.drawable.bg_key, mainSizeSp = 15f, bold = true,
-            heightDp = 64,
+            heightDp = keyHeightDp + 18,
             onClick = { onSpace() }
         ))
         row4.addView(makeKey(
             main = "▶", alt = null, weight = 1f,
             bgRes = R.drawable.bg_key_special, mainSizeSp = 18f, bold = true,
-            heightDp = 46,
+            heightDp = keyHeightDp,
             onClick = { onCursorMove(1) }
         ))
         container.addView(row4)
@@ -321,7 +363,7 @@ class KeyboardService : InputMethodService() {
         mainSizeSp: Float,
         bold: Boolean,
         textColor: Int = 0xFFFFFFFF.toInt(),
-        heightDp: Int = 46,
+        heightDp: Int = keyHeightDp,
         onClick: () -> Unit,
         onLongClick: (() -> Unit)? = null
     ): FrameLayout {
@@ -334,7 +376,7 @@ class KeyboardService : InputMethodService() {
 
         val label = TextView(this).apply {
             text = main
-            textSize = mainSizeSp
+            textSize = mainSizeSp * fontScale
             setTextColor(textColor)
             gravity = Gravity.CENTER
             includeFontPadding = false
@@ -350,7 +392,7 @@ class KeyboardService : InputMethodService() {
         if (!alt.isNullOrEmpty()) {
             val altView = TextView(this).apply {
                 text = alt
-                textSize = 11f
+                textSize = 11f * fontScale
                 setTextColor(getColor(R.color.text_alt))
                 includeFontPadding = false
                 isSingleLine = true
@@ -402,6 +444,7 @@ class KeyboardService : InputMethodService() {
 
     /** Стрелки курсора: сдвигают курсор на один символ влево или вправо. */
     private fun onCursorMove(direction: Int) {
+        pendingUndo = null
         val ic = currentInputConnection ?: return
         val code = if (direction < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
         ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
@@ -468,6 +511,7 @@ class KeyboardService : InputMethodService() {
 
     private fun onLetter(ch: String) {
         val ic = currentInputConnection ?: return
+        pendingUndo = null
         val text = if (shiftState != SHIFT_NONE) ch.uppercase() else ch
         ic.commitText(text, 1)
         afterCommit()
@@ -475,6 +519,7 @@ class KeyboardService : InputMethodService() {
 
     private fun onDigit(digit: String) {
         val ic = currentInputConnection ?: return
+        pendingUndo = null
         learnFromCursor()
         ic.commitText(digit, 1)
         afterCommit()
@@ -484,6 +529,7 @@ class KeyboardService : InputMethodService() {
     private fun onAlt(symbol: String?) {
         if (symbol.isNullOrEmpty()) return
         val ic = currentInputConnection ?: return
+        pendingUndo = null
         learnFromCursor()
         ic.commitText(symbol, 1)
         afterCommit()
@@ -503,6 +549,7 @@ class KeyboardService : InputMethodService() {
      * Возвращает слово, которое реально осталось в тексте.
      */
     private fun autocorrectLastWord(ic: InputConnection, separator: String): Boolean {
+        pendingUndo = null
         val ctx = readCtx(ic)
         val word = ctx.word
         if (word.length >= 3 && dict.autocorrect) {
@@ -511,6 +558,7 @@ class KeyboardService : InputMethodService() {
                 ic.deleteSurroundingText(word.length, 0)
                 ic.commitText(fixed, 1)
                 learnWord(ic, fixed, ctx.prev1, ctx.prev2)
+                pendingUndo = PendingUndo(word, fixed)
                 Toast.makeText(
                     applicationContext,
                     "Исправлено: $word → $fixed",
@@ -521,6 +569,23 @@ class KeyboardService : InputMethodService() {
         }
         if (word.length >= 2) learnWord(ic, word, ctx.prev1, ctx.prev2)
         return false
+    }
+
+    /** Отмена автокоррекции: возвращает исходное слово вместо исправленного. */
+    private fun undoCorrection() {
+        val undo = pendingUndo ?: return
+        val ic = currentInputConnection ?: return
+        val before = ic.getTextBeforeCursor(128, 0)?.toString() ?: ""
+        var sepStart = before.length
+        while (sepStart > 0 && !isWordChar(before[sepStart - 1])) sepStart--
+        val sep = before.substring(sepStart)
+        val lastWord = trailingWord(before.substring(0, sepStart))
+        if (sep.length <= 3 && lastWord.equals(undo.fixed, ignoreCase = true)) {
+            ic.deleteSurroundingText(lastWord.length + sep.length, 0)
+            ic.commitText(undo.original + sep, 1)
+        }
+        pendingUndo = null
+        updateSuggestions()
     }
 
     private fun onSpace() {
@@ -537,30 +602,37 @@ class KeyboardService : InputMethodService() {
         afterCommit()
     }
 
-    /** Enter вставляет перевод строки. */
+    /** Enter отправляет сообщение (действие редактора или клавиша Enter). */
     private fun onEnter() {
+        val ic = currentInputConnection ?: return
+        autocorrectLastWord(ic, "\n")
+        sendMessage(ic)
+        afterCommit()
+    }
+
+    private fun sendMessage(ic: InputConnection) {
+        val action = currentInputEditorInfo?.imeOptions?.and(EditorInfo.IME_MASK_ACTION)
+            ?: EditorInfo.IME_ACTION_NONE
+        if (action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
+            ic.performEditorAction(action)
+        } else {
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+        }
+    }
+
+    /** Долгое нажатие на Enter — перевод строки. */
+    private fun onEnterLong() {
         val ic = currentInputConnection ?: return
         autocorrectLastWord(ic, "\n")
         ic.commitText("\n", 1)
         afterCommit()
     }
 
-    /** Долгое нажатие на Enter — отправить (действие редактора) или скрыть клавиатуру. */
-    private fun onEnterSend() {
-        val ic = currentInputConnection ?: return
-        val info = currentInputEditorInfo
-        val action = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
-        if (action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
-            ic.performEditorAction(action)
-        } else {
-            requestHideSelf(0)
-        }
-        updateSuggestions()
-    }
-
     @Suppress("DEPRECATION")
     private fun onBackspace() {
         val ic = currentInputConnection ?: return
+        pendingUndo = null
         val selected = ic.getSelectedText(0)
         if (!selected.isNullOrEmpty()) {
             ic.commitText("", 1)
@@ -580,6 +652,7 @@ class KeyboardService : InputMethodService() {
 
     /** Долгое нажатие на Backspace — удалить предыдущее слово. */
     private fun onBackspaceLong() {
+        pendingUndo = null
         val ic = currentInputConnection ?: return
         val before = ic.getTextBeforeCursor(64, 0)?.toString() ?: return
         var end = before.length
@@ -592,6 +665,7 @@ class KeyboardService : InputMethodService() {
     }
 
     private fun onSwitchLanguage() {
+        pendingUndo = null
         learnFromCursor()
         lang = if (lang == "ru") "en" else "ru"
         dict.language = lang
@@ -603,6 +677,7 @@ class KeyboardService : InputMethodService() {
     /** Вставляет текст в текущее поле через InputConnection.commitText(). */
     private fun insertText(text: String) {
         val ic = currentInputConnection ?: return
+        pendingUndo = null
         learnFromCursor()
         ic.commitText(text, 1)
         shiftState = SHIFT_NONE
@@ -621,10 +696,35 @@ class KeyboardService : InputMethodService() {
 
         row.removeAllViews()
         scroll.visibility = View.VISIBLE
+
+        // Плашка отмены автокоррекции: возвращает исходное написание.
+        val undo = pendingUndo
+        if (undo != null) {
+            val tv = TextView(this).apply {
+                text = "↩ ${undo.original}"
+                textSize = 18f * fontScale
+                setTextColor(getColor(R.color.accent))
+                setBackgroundResource(R.drawable.bg_chip_accent)
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                isSingleLine = true
+                includeFontPadding = false
+                setOnClickListener {
+                    vibrate(14L, VIBRATE_KEY)
+                    undoCorrection()
+                }
+            }
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            lp.setMargins(0, 0, dp(4), 0)
+            tv.layoutParams = lp
+            row.addView(tv)
+        }
+
         for (s in suggestions) {
             val tv = TextView(this).apply {
                 text = s
-                textSize = 18f
+                textSize = 18f * fontScale
                 setTextColor(getColor(R.color.text))
                 setBackgroundResource(R.drawable.bg_chip_transparent)
                 setPadding(dp(12), dp(7), dp(12), dp(7))
@@ -641,11 +741,11 @@ class KeyboardService : InputMethodService() {
             tv.layoutParams = lp
             row.addView(tv)
         }
-        if (suggestions.isEmpty()) {
+        if (suggestions.isEmpty() && undo == null) {
             // Строка всегда имеет высоту, даже если подсказок нет.
             val placeholder = TextView(this).apply {
                 text = " "
-                textSize = 18f
+                textSize = 18f * fontScale
                 setPadding(dp(12), dp(7), dp(12), dp(7))
             }
             row.addView(placeholder)
@@ -654,6 +754,7 @@ class KeyboardService : InputMethodService() {
 
     private fun onSuggestionTap(word: String) {
         val ic = currentInputConnection ?: return
+        pendingUndo = null
         val ctx = readCtx(ic)
         if (ctx.word.isNotEmpty()) {
             ic.deleteSurroundingText(ctx.word.length, 0)
@@ -712,15 +813,34 @@ class KeyboardService : InputMethodService() {
         return if (clean.length > 24) clean.take(24) + "…" else clean
     }
 
-    /** Плашка буфера обмена: в панели закреплённых плашек, рядом с «+ добавить». */
+    /** Перезапускает плашки при копировании: история и превью обновляются на лету. */
+    private fun onClipboardChanged() {
+        mainHandler.post {
+            syncClipboard()
+        }
+    }
+
+    private fun syncClipboard() {
+        val info = readClip()
+        if (info?.text != null) dict.addClipHistory(info.text)
+        buildPinnedRow()
+    }
+
+    /** Плашка буфера обмена: последний текст или «📋 Вставить» без превью для картинок. */
     private fun clipboardChip(): TextView {
         val info = readClip()
-        val preview = info?.text?.let { previewText(it) }
+        val history = dict.getClipHistory()
+        val preview = when {
+            info?.text != null -> previewText(info.text)
+            info?.isImage == true -> null
+            else -> history.firstOrNull()?.let { previewText(it) }
+        }
         val label = if (preview != null) "📋 $preview" else "📋 Вставить"
         val chip = makeChip(label, isAddButton = true) {
             val cur = readClip()
             when {
                 cur?.text != null -> insertText(cur.text)
+                dict.getClipHistory().isNotEmpty() -> showClipHistoryDialog()
                 cur?.isImage == true -> Toast.makeText(
                     applicationContext,
                     "В буфере обмена картинка — как текст её вставить нельзя",
@@ -730,10 +850,31 @@ class KeyboardService : InputMethodService() {
             }
         }
         chip.setOnLongClickListener {
-            buildPinnedRow()
+            val cur = readClip()
+            if (cur?.text != null) dict.addClipHistory(cur.text)
+            showClipHistoryDialog()
             true
         }
         return chip
+    }
+
+    private fun showClipHistoryDialog() {
+        val history = dict.getClipHistory()
+        if (history.isEmpty()) {
+            val cur = readClip()
+            val msg = if (cur?.isImage == true) "В буфере обмена картинка — как текст её вставить нельзя"
+            else "Буфер обмена пуст"
+            Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = history.map { t -> previewText(t)?.let { "📋 $it" } ?: "📋 Вставить" }.toTypedArray()
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Буфер обмена (последние ${history.size})")
+            .setItems(labels) { _, which -> insertText(history[which]) }
+            .setNegativeButton("Закрыть", null)
+            .create()
+        dialog.disableAutoKeyboardShow()
+        dialog.show()
     }
 
     private fun buildQuickRow() {
@@ -745,12 +886,24 @@ class KeyboardService : InputMethodService() {
         }
     }
 
-    // ---------- Закреплённые плашки ----------
+    private fun buildActionRow() {
+        val row = actionRow ?: return
+        row.removeAllViews()
+        for (text in actionTemplates) {
+            row.addView(makeChip(text, isAddButton = false) { insertText("$text ") })
+        }
+    }
+
+    // ---------- Закреплённые плашки и имена ----------
 
     private fun buildPinnedRow() {
         val row = pinnedRow ?: return
         row.removeAllViews()
         row.addView(clipboardChip())
+        // Плашки имён персонажей из настроек.
+        for (name in dict.getNames()) {
+            row.addView(makeChip(name, isAddButton = false) { insertText("$name ") })
+        }
         for (text in dict.getPinned()) {
             val chip = makeChip(text, isAddButton = false) { insertText(text) }
             chip.setOnLongClickListener {
@@ -765,7 +918,7 @@ class KeyboardService : InputMethodService() {
     private fun makeChip(label: String, isAddButton: Boolean, onClick: () -> Unit): TextView {
         val tv = TextView(this).apply {
             text = label
-            textSize = 15f
+            textSize = 15f * fontScale
             setTextColor(if (isAddButton) getColor(R.color.accent) else getColor(R.color.text))
             setBackgroundResource(if (isAddButton) R.drawable.bg_chip_accent else R.drawable.bg_chip)
             setPadding(dp(12), dp(6), dp(12), dp(6))

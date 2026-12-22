@@ -1,23 +1,140 @@
 package com.aicharacter.keyboard
 
+import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.PriorityQueue
 import kotlin.math.abs
+import kotlin.math.ln
 
 /**
- * Частотный словарь + выученные слова + биграммы + триграммы + недавние слова.
- * Всё хранится в SharedPreferences в виде JSON.
+ * Частотный словарь на бинарном файле в assets (слова + частоты, отсортированы по слову),
+ * отдельные пользовательские слова (выученные + имена персонажей), биграммы, триграммы,
+ * недавние слова, история буфера обмена, закреплённые плашки и настройки.
  */
-class Dictionary(private val prefs: SharedPreferences) {
+class Dictionary(
+    private val prefs: SharedPreferences,
+    private val context: Context
+) {
 
     private val learned = HashMap<String, Int>()
     private val bigrams = HashMap<String, HashMap<String, Int>>()
     private val trigrams = HashMap<String, HashMap<String, Int>>()
     private val recent = ArrayList<String>()
 
+    private val suggestCache = object : LinkedHashMap<String, List<String>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?): Boolean =
+            size > 64
+    }
+
+    private val prefixCache = object : LinkedHashMap<String, List<Pair<String, Int>>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Pair<String, Int>>>?): Boolean =
+            size > 64
+    }
+
+    /** Встроенный словарь одного языка: слова отсортированы, поиск по префиксу — бинарный. */
+    private class BuiltinLang(val words: Array<String>, val freqs: IntArray) {
+        val top: List<Pair<String, Int>> by lazy {
+            val pq = PriorityQueue<Pair<String, Int>>(201, compareBy { it.second })
+            for (i in words.indices) {
+                val f = freqs[i]
+                if (pq.size < 200) {
+                    pq.add(words[i] to f)
+                } else if (f > (pq.peek()?.second ?: 0)) {
+                    pq.poll()
+                    pq.add(words[i] to f)
+                }
+            }
+            pq.toList().sortedByDescending { it.second }
+        }
+
+        fun lowerBound(prefix: String): Int {
+            var lo = 0
+            var hi = words.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (words[mid] < prefix) lo = mid + 1 else hi = mid
+            }
+            return lo
+        }
+
+        fun contains(w: String): Boolean {
+            var lo = 0
+            var hi = words.size - 1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val c = words[mid].compareTo(w)
+                if (c == 0) return true
+                if (c < 0) lo = mid + 1 else hi = mid - 1
+            }
+            return false
+        }
+    }
+
+    private val ruBuiltin: BuiltinLang by lazy { loadBuiltin("ru") }
+    private val enBuiltin: BuiltinLang by lazy { loadBuiltin("en") }
+
     init {
         load()
+    }
+
+    private fun loadBuiltin(lang: String): BuiltinLang {
+        try {
+            val bytes = context.assets.open("dict_$lang.bin").use { it.readBytes() }
+            val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            buf.position(4)
+            val count = buf.int
+            val words = Array(count) { "" }
+            val freqs = IntArray(count)
+            for (i in 0 until count) {
+                val len = buf.get().toInt() and 0xFF
+                val wb = ByteArray(len)
+                buf.get(wb)
+                words[i] = String(wb, Charsets.UTF_8)
+                freqs[i] = buf.int
+            }
+            return BuiltinLang(words, freqs)
+        } catch (_: Exception) {
+            return BuiltinLang(emptyArray(), IntArray(0))
+        }
+    }
+
+    private fun builtinFor(lang: String): BuiltinLang =
+        if (lang == "ru") ruBuiltin else enBuiltin
+
+    private fun freqScore(freq: Int): Double =
+        100.0 + 900.0 * (ln(1.0 + freq.coerceAtLeast(0)) / LN_MAX)
+
+    /** Топ слов с данным префиксом по частоте. Диапазонный поиск + кэш. */
+    fun prefixTop(lang: String, prefix: String, limit: Int): List<Pair<String, Int>> {
+        val p = prefix.lowercase()
+        val key = "$lang|$p|$limit"
+        prefixCache[key]?.let { return it }
+        val b = builtinFor(lang)
+        if (p.isEmpty()) {
+            val res = b.top.take(limit)
+            prefixCache[key] = res
+            return res
+        }
+        val lo = b.lowerBound(p)
+        if (lo >= b.words.size || !b.words[lo].startsWith(p)) {
+            val empty = emptyList<Pair<String, Int>>()
+            prefixCache[key] = empty
+            return empty
+        }
+        val all = ArrayList<Pair<String, Int>>(1024)
+        var i = lo
+        while (i < b.words.size && b.words[i].startsWith(p)) {
+            all.add(b.words[i] to b.freqs[i])
+            i++
+        }
+        all.sortByDescending { it.second }
+        val res = all.take(limit)
+        prefixCache[key] = res
+        return res
     }
 
     private fun load() {
@@ -88,9 +205,10 @@ class Dictionary(private val prefs: SharedPreferences) {
                 .apply()
         } catch (_: Exception) {
         }
+        suggestCache.clear()
     }
 
-    /** Запоминает слово и его частоту. */
+    /** Запоминает пользовательское слово и его частоту. */
     fun learn(raw: String) {
         val word = raw.trim().lowercase()
         if (word.length < 2 || word.length > 32) return
@@ -148,13 +266,9 @@ class Dictionary(private val prefs: SharedPreferences) {
     }
 
     /**
-     * Подсказки над клавиатурой. Всегда возвращает до [limit] слов.
-     * Учитывает встроенный словарь, выученные слова, недавние слова,
-     * биграммы (одно предыдущее слово) и триграммы (пара предыдущих слов).
-     *
-     * @param prefix недописанное слово (может быть пустым).
-     * @param prev1 слово перед текущим.
-     * @param prev2 слово перед prev1.
+     * Подсказки над клавиатурой. До [limit] слов.
+     * Приоритет: пользовательские имена и выученные слова -> контекст (биграммы/триграммы)
+     * -> встроенный частотный словарь (только диапазон по префиксу).
      */
     fun suggest(
         prefix: String,
@@ -166,109 +280,86 @@ class Dictionary(private val prefs: SharedPreferences) {
         val lower = prefix.lowercase()
         val p1 = prev1?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         val p2 = prev2?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-        val scores = HashMap<String, Double>()
+        val cacheKey = "s|$lang|$lower|${p1 ?: ""}|${p2 ?: ""}|$limit"
+        suggestCache[cacheKey]?.let { return it }
 
-        fun add(w: String, score: Double) {
-            if (w.length < 2 || w == lower) return
+        val scores = LinkedHashMap<String, Double>()
+
+        fun add(raw: String, score: Double) {
+            val w = raw.trim().lowercase()
+            if (w.length < 2) return
             if (!matchesLang(w, lang)) return
             if (lower.isNotEmpty() && !w.startsWith(lower)) return
-            scores[w] = (scores[w] ?: 0.0) + score
+            if (lower.isNotEmpty() && w == lower) return
+            val old = scores[w]
+            if (old == null || score > old) scores[w] = score
+        }
+
+        // Пользовательские имена персонажей — самый высокий приоритет.
+        for (name in getNames()) add(name, 10000.0)
+        // Выученные пользователем слова — отдельное хранилище, приоритет выше встроенных.
+        for ((w, count) in learned) add(w, 5000.0 + count * 100.0)
+        // Недавние слова.
+        for ((idx, w) in recent.withIndex()) {
+            if (idx >= MAX_RECENT) break
+            add(w, 3000.0 - idx * 10.0)
         }
 
         if (lower.isNotEmpty()) {
-            // Встроенный словарь.
-            for ((w, base) in builtin) {
-                if (w.startsWith(lower)) add(w, base)
-            }
-            // Выученные слова.
-            for ((w, count) in learned) {
-                if (w.startsWith(lower)) add(w, count * 14.0 + 20.0)
-            }
-            // Недавние слова.
-            for ((idx, w) in recent.withIndex()) {
-                if (idx >= MAX_RECENT) break
-                add(w, 12.0 - idx * 0.1)
-            }
-            // Контекст: одно предыдущее слово.
-            if (p1 != null) {
-                bigrams[p1]?.forEach { (w, count) -> add(w, 24.0 + count * 22.0) }
-                priorBigrams[p1]?.forEachIndexed { idx, w -> add(w, 20.0 - idx * 0.5) }
-            }
-            // Контекст: пара предыдущих слов (сильнее биграммы).
             if (p1 != null && p2 != null) {
                 val key = trigramKey(p2, p1)
-                trigrams[key]?.forEach { (w, count) -> add(w, 36.0 + count * 34.0) }
-                priorTrigrams[key]?.forEachIndexed { idx, w -> add(w, 32.0 - idx * 0.5) }
+                trigrams[key]?.forEach { (w, count) -> add(w, 4200.0 + count * 150.0) }
+                priorTrigrams[key]?.forEachIndexed { idx, w -> add(w, 3800.0 - idx * 5.0) }
             }
+            if (p1 != null) {
+                bigrams[p1]?.forEach { (w, count) -> add(w, 3200.0 + count * 120.0) }
+                priorBigrams[p1]?.forEachIndexed { idx, w -> add(w, 2800.0 - idx * 5.0) }
+            }
+            // Встроенный словарь: быстрый диапазонный поиск по префиксу, топ по частоте.
+            for ((w, f) in prefixTop(lang, lower, 15)) add(w, freqScore(f))
         } else {
-            // Пустой префикс: предсказание следующего слова по контексту пары слов.
             if (p1 != null && p2 != null) {
                 val key = trigramKey(p2, p1)
-                trigrams[key]?.forEach { (w, count) -> add(w, 42.0 + count * 34.0) }
-                priorTrigrams[key]?.forEachIndexed { idx, w -> add(w, 38.0 - idx * 0.8) }
+                trigrams[key]?.forEach { (w, count) -> add(w, 4200.0 + count * 150.0) }
+                priorTrigrams[key]?.forEachIndexed { idx, w -> add(w, 3800.0 - idx * 5.0) }
             }
             if (p1 != null) {
-                bigrams[p1]?.forEach { (w, count) -> add(w, 28.0 + count * 22.0) }
-                priorBigrams[p1]?.forEachIndexed { idx, w -> add(w, 24.0 - idx * 0.8) }
+                bigrams[p1]?.forEach { (w, count) -> add(w, 3200.0 + count * 120.0) }
+                priorBigrams[p1]?.forEachIndexed { idx, w -> add(w, 2800.0 - idx * 5.0) }
             }
-            // Недавние слова.
-            for ((idx, w) in recent.withIndex()) {
-                if (idx >= MAX_RECENT) break
-                add(w, 14.0 - idx * 0.15)
-            }
-        }
-
-        // Если подходящих слов нет или их мало — добиваем частыми словами языка.
-        if (scores.size < limit) {
-            for ((w, base) in builtin) {
-                if (scores.size >= limit) break
-                if (w == lower) continue
-                if (!matchesLang(w, lang)) continue
-                if (lower.isNotEmpty() && w.startsWith(lower) && !scores.containsKey(w)) {
-                    // Уже проверено выше; сюда попадают только пустые совпадения.
-                }
-                if (lower.isEmpty() || scores.isEmpty()) {
-                    add(w, base)
-                }
-            }
+            // Частые слова языка.
+            for ((w, f) in builtinFor(lang).top.take(40)) add(w, freqScore(f))
         }
 
         val sorted = scores.entries
-            .sortedWith(
-                compareByDescending<Map.Entry<String, Double>> { it.value }
-                    .thenBy { it.key.length }
-            )
+            .sortedByDescending { it.value }
             .take(limit)
             .map { adaptCase(it.key, prefix) }
 
-        if (sorted.isNotEmpty()) return sorted
-
-        // Последний резерв: самые частые слова языка, чтобы строка не пустела.
-        return frequentWords(lang, limit)
+        val result = sorted.ifEmpty { frequentWords(lang, limit) }
+        suggestCache[cacheKey] = result
+        return result
     }
 
     /** Частые слова языка (для пустой строки подсказок). */
     fun frequentWords(lang: String, limit: Int = 5): List<String> {
         val out = ArrayList<String>()
-        for (w in learned.entries.sortedByDescending { it.value }) {
-            if (out.size >= limit) break
-            if (matchesLang(w.key, lang) && w.key !in out) out.add(w.key)
+        fun put(w: String) {
+            if (out.size >= limit) return
+            if (!matchesLang(w.lowercase(), lang)) return
+            if (w !in out) out.add(w)
         }
-        for (w in recent) {
-            if (out.size >= limit) break
-            if (matchesLang(w, lang) && w !in out) out.add(w)
-        }
-        for (w in builtin.keys) {
-            if (out.size >= limit) break
-            if (matchesLang(w, lang) && w !in out) out.add(w)
-        }
+        for (name in getNames()) put(name.trim())
+        for (w in learned.entries.sortedByDescending { it.value }) put(w.key)
+        for (w in recent) put(w)
+        for ((w, _) in builtinFor(lang).top) put(w)
         return out
     }
 
     /**
      * Автокоррекция слова (Damerau-Levenshtein).
      * Возвращает исправленное слово или null, если исправлять не нужно.
-     * Не исправляет: слова с заглавной буквы, выученные слова, слова короче 3 букв,
+     * Не исправляет: слова с заглавной буквы, выученные слова, имена, слова короче 3 букв,
      * слова с цифрами и символами.
      */
     fun correct(word: String, lang: String): String? {
@@ -277,9 +368,10 @@ class Dictionary(private val prefs: SharedPreferences) {
         if (!word.all { Character.isLetter(it) }) return null
         val lower = word.lowercase()
         if (!matchesLang(lower, lang)) return null
-        // Слово уже известно (встроенное или выученное) — не трогаем.
-        if (builtin.containsKey(lower)) return null
+        val b = builtinFor(lang)
+        if (b.contains(lower)) return null
         if (learned.containsKey(lower)) return null
+        if (getNames().any { it.trim().lowercase() == lower }) return null
 
         val maxDist = if (lower.length <= 5) 1 else 2
         var best: String? = null
@@ -288,8 +380,8 @@ class Dictionary(private val prefs: SharedPreferences) {
 
         fun consider(cand: String, base: Double) {
             if (!matchesLang(cand, lang)) return
-            if (abs(cand.length - lower.length) > maxDist) return
             if (cand == lower) return
+            if (abs(cand.length - lower.length) > maxDist) return
             val d = damerau(lower, cand)
             if (d > maxDist) return
             val score = base + (learned[cand] ?: 0) * 15.0
@@ -300,8 +392,15 @@ class Dictionary(private val prefs: SharedPreferences) {
             }
         }
 
-        for ((cand, base) in builtin) consider(cand, base)
-        for ((cand, count) in learned) consider(cand, 60.0 + count * 14.0)
+        // Кандидаты из встроенного словаря: диапазон по первой букве и близкой длине.
+        val first = lower.substring(0, 1)
+        var i = b.lowerBound(first)
+        while (i < b.words.size && b.words[i].startsWith(first)) {
+            val cand = b.words[i]
+            if (abs(cand.length - lower.length) <= maxDist) consider(cand, freqScore(b.freqs[i]))
+            i++
+        }
+        for ((cand, count) in learned) consider(cand, 5000.0 + count * 100.0)
         return best
     }
 
@@ -310,24 +409,29 @@ class Dictionary(private val prefs: SharedPreferences) {
         val m = b.length
         if (n == 0) return m
         if (m == 0) return n
-        val d = Array(n + 1) { IntArray(m + 1) }
-        for (i in 0..n) d[i][0] = i
-        for (j in 0..m) d[0][j] = j
+        var prev2 = IntArray(m + 1) { it }
+        var prev1 = IntArray(m + 1)
+        var cur = IntArray(m + 1)
         for (i in 1..n) {
+            prev1[0] = i
             for (j in 1..m) {
                 val cost = if (a[i - 1] == b[j - 1]) 0 else 1
                 var v = minOf(
-                    d[i - 1][j] + 1,      // удаление
-                    d[i][j - 1] + 1,      // вставка
-                    d[i - 1][j - 1] + cost // замена
+                    prev1[j] + 1,
+                    cur[j - 1] + 1,
+                    prev1[j - 1] + cost
                 )
                 if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
-                    v = minOf(v, d[i - 2][j - 2] + cost) // перестановка
+                    v = minOf(v, prev2[j - 2] + cost)
                 }
-                d[i][j] = v
+                cur[j] = v
             }
+            val tmp = prev2
+            prev2 = prev1
+            prev1 = cur
+            cur = tmp
         }
-        return d[n][m]
+        return prev1[m]
     }
 
     private fun adaptCase(word: String, prefix: String): String {
@@ -350,6 +454,48 @@ class Dictionary(private val prefs: SharedPreferences) {
     }
 
     private fun trigramKey(prev2: String, prev1: String): String = "$prev2 $prev1"
+
+    // ---------- Пользовательские имена персонажей ----------
+
+    fun getNames(): List<String> {
+        val raw = prefs.getString(KEY_NAMES, DEFAULT_NAMES) ?: DEFAULT_NAMES
+        return raw.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }.take(8)
+    }
+
+    fun setNames(raw: String) {
+        prefs.edit().putString(KEY_NAMES, raw).apply()
+        suggestCache.clear()
+        prefixCache.clear()
+    }
+
+    // ---------- История буфера обмена (последние 5 текстов) ----------
+
+    fun getClipHistory(): List<String> {
+        val out = ArrayList<String>()
+        try {
+            prefs.getString(KEY_CLIP_HISTORY, null)?.let { raw ->
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i)
+                    if (s.isNotEmpty()) out.add(s)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    fun addClipHistory(raw: String) {
+        val text = raw.trim()
+        if (text.isEmpty()) return
+        val trimmed = if (text.length > 5000) text.substring(0, 5000) else text
+        val list = getClipHistory().toMutableList()
+        if (list.firstOrNull() == trimmed) return
+        list.remove(trimmed)
+        list.add(0, trimmed)
+        while (list.size > MAX_CLIP_HISTORY) list.removeAt(list.size - 1)
+        prefs.edit().putString(KEY_CLIP_HISTORY, JSONArray(list).toString()).apply()
+    }
 
     // ---------- Закреплённые плашки ----------
 
@@ -411,6 +557,14 @@ class Dictionary(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(KEY_AUTOCORRECT, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTOCORRECT, value).apply()
 
+    var keyHeightDp: Int
+        get() = prefs.getInt(KEY_KEY_HEIGHT, 46).coerceIn(34, 72)
+        set(value) = prefs.edit().putInt(KEY_KEY_HEIGHT, value.coerceIn(34, 72)).apply()
+
+    var fontPercent: Int
+        get() = prefs.getInt(KEY_FONT_PERCENT, 100).coerceIn(75, 150)
+        set(value) = prefs.edit().putInt(KEY_FONT_PERCENT, value.coerceIn(75, 150)).apply()
+
     companion object {
         private const val KEY_DICT = "dict_words"
         private const val KEY_BIGRAMS = "dict_bigrams"
@@ -419,6 +573,12 @@ class Dictionary(private val prefs: SharedPreferences) {
         private const val KEY_PINNED = "pinned_chips"
         private const val KEY_LANG = "language"
         private const val KEY_AUTOCORRECT = "autocorrect"
+        private const val KEY_NAMES = "character_names"
+        private const val KEY_CLIP_HISTORY = "clip_history"
+        private const val KEY_KEY_HEIGHT = "key_height_dp"
+        private const val KEY_FONT_PERCENT = "font_percent"
+
+        const val DEFAULT_NAMES = "Санька, Олег, Димка, Сёма"
 
         private const val MAX_RECENT = 60
         private const val MAX_LEARNED = 600
@@ -426,202 +586,8 @@ class Dictionary(private val prefs: SharedPreferences) {
         private const val MAX_TRIGRAM_KEYS = 400
         private const val MAX_BIGRAM_NEXT = 8
         private const val MAX_PINNED = 30
-
-        private val RU_WORDS = listOf(
-            // Служебные слова и местоимения.
-            "и", "в", "не", "на", "я", "что", "он", "с", "а", "то", "как", "она", "это", "по", "но",
-            "они", "к", "у", "ты", "из", "мы", "за", "вы", "так", "же", "от", "этот", "который",
-            "о", "один", "ещё", "бы", "все", "всё", "когда", "уже", "для", "вот", "кто", "да",
-            "до", "сам", "свой", "наш", "ваш", "его", "её", "их", "себя", "меня", "тебя", "нас",
-            "вас", "них", "мне", "тебе", "ему", "ей", "ими", "мной", "тобой", "кто-то", "что-то",
-            "какой-то", "ничего", "никого", "нечего", "кто-нибудь", "что-нибудь", "где-то", "тут",
-            "там", "здесь", "туда", "сюда", "откуда", "куда", "где", "почему", "зачем", "потому",
-            "поэтому", "если", "чтобы", "или", "либо", "тоже", "также", "только", "лишь", "даже",
-            "ведь", "вон", "вроде", "будто", "словно", "точно", "ровно", "почти", "около", "после",
-            "перед", "между", "через", "сквозь", "вокруг", "возле", "рядом", "вместе", "без", "при",
-            "про", "над", "под", "внутри", "снаружи", "среди", "вместо", "кроме", "ради", "благодаря",
-            // Глаголы.
-            "быть", "есть", "был", "была", "было", "были", "буду", "будешь", "будет", "будем",
-            "будете", "будут", "мочь", "могу", "можешь", "может", "можем", "можете", "могут",
-            "говорить", "говорю", "говоришь", "говорит", "говорим", "говорят", "сказать", "сказал",
-            "сказала", "сказали", "скажу", "скажешь", "скажет", "знать", "знаю", "знаешь", "знает",
-            "знаем", "знают", "стать", "стал", "стала", "стало", "стали", "хотеть", "хочу",
-            "хочешь", "хочет", "хотим", "хотят", "идти", "иду", "идёшь", "идёт", "идём", "идут",
-            "пойти", "пойду", "пойдёшь", "пойдёт", "пойдём", "прийти", "пришёл", "пришла", "пришли",
-            "делать", "делаю", "делаешь", "делает", "делаем", "делают", "сделать", "сделал",
-            "сделала", "сделали", "сделаю", "сделаешь", "думать", "думаю", "думаешь", "думает",
-            "думают", "видеть", "вижу", "видишь", "видит", "видел", "видела", "видели", "смотреть",
-            "смотрю", "смотришь", "смотрит", "смотрел", "смотрела", "посмотреть", "посмотрел",
-            "посмотрела", "услышать", "слышать", "слышу", "слышишь", "слышит", "слышал", "слушать",
-            "слушаю", "слушаешь", "слушает", "слушал", "чувствовать", "чувствую", "чувствуешь",
-            "чувствует", "чувствовал", "любить", "люблю", "любишь", "любит", "любил", "любила",
-            "нравиться", "нравится", "нравлюсь", "хотеться", "хочется", "дать", "дал", "дала",
-            "дали", "дай", "дайте", "взять", "взял", "взяла", "взяли", "брать", "беру", "берёшь",
-            "понимать", "понимаю", "понимаешь", "понимает", "понять", "понял", "поняла", "поняли",
-            "помнить", "помню", "помнишь", "помнит", "помнил", "забыть", "забыл", "забыла",
-            "забыли", "ждать", "жду", "ждёшь", "ждёт", "ждём", "ждут", "подождать", "подожди",
-            "подождите", "жить", "живу", "живёшь", "живёт", "живём", "живут", "жил", "жила",
-            "спать", "сплю", "спишь", "спит", "спал", "спала", "есть", "ем", "ешь", "ест", "едим",
-            "едят", "пить", "пью", "пьёшь", "пьёт", "пил", "пила", "работать", "работаю",
-            "работаешь", "работает", "работал", "играть", "играю", "играешь", "играет", "играл",
-            "читать", "читаю", "читаешь", "читает", "читал", "писать", "пишу", "пишешь", "пишет",
-            "писал", "писала", "письмо", "позвонить", "позвонил", "позвонила", "ответить",
-            "ответил", "ответила", "спросить", "спросил", "спросила", "попросить", "попросил",
-            "попросила", "помочь", "помогу", "поможешь", "поможет", "помог", "помогла", "просить",
-            "прошу", "просишь", "просит", "извинить", "извини", "извините", "простить", "прости",
-            "простите", "благодарить", "благодарю", "спасибо", "пожалуйста", "пожаловать",
-            "добро", "рад", "рада", "рады", "радость", "любимый", "любимая", "родной", "родная",
-            "улыбаться", "улыбаюсь", "улыбаешься", "улыбается", "улыбнулся", "улыбнулась",
-            "смеяться", "смеюсь", "смеёшься", "смеётся", "засмеялся", "засмеялась", "рассмеялся",
-            "рассмеялась", "плакать", "плачу", "плачешь", "плачет", "плакал", "плакала", "вздохнуть",
-            "вздохнул", "вздохнула", "выдохнуть", "выдохнул", "выдохнула", "вдохнуть", "вдохнул",
-            "кивнуть", "кивнул", "кивнула", "покачать", "покачал", "покачала", "пожать", "пожал",
-            "пожала", "плечами", "усмехнуться", "усмехнулся", "усмехнулась", "хмыкнуть", "хмыкнул",
-            "хмыкнула", "фыркнуть", "фыркнул", "фыркнула", "нахмуриться", "нахмурился", "нахмурилась",
-            "покраснеть", "покраснел", "покраснела", "побледнеть", "побледнел", "побледнела",
-            "вздрогнуть", "вздрогнул", "вздрогнула", "замереть", "замер", "замерла", "прищуриться",
-            "прищурился", "прищурилась", "поднять", "поднял", "подняла", "опустить", "опустил",
-            "опустила", "повернуться", "повернулся", "повернулась", "приблизиться", "приблизился",
-            "приблизилась", "отвернуться", "отвернулся", "отвернулась", "удивиться", "удивился",
-            "удивилась", "обрадоваться", "обрадовался", "обрадовалась", "протянуть", "протянул",
-            "протянула", "добавить", "добавил", "добавила", "пробормотать", "пробормотал",
-            "пробормотала", "прошептать", "прошептал", "прошептала", "произнести", "произнёс",
-            "произнесла", "взглянуть", "взглянул", "взглянула", "заметить", "заметил", "заметила",
-            "успеть", "успел", "успела", "успели", "устать", "устал", "устала", "устали", "бояться",
-            "боюсь", "боишься", "боится", "боялся", "боялась", "волноваться", "волнуюсь",
-            "волнуешься", "волнуется", "надеяться", "надеюсь", "надеешься", "надеется", "верить",
-            "верю", "веришь", "верит", "доверять", "доверяю", "доверяешь", "доверяет", "помнить",
-            "скучать", "скучаю", "скучаешь", "скучает", "скучал", "скучала", "обнять", "обнял",
-            "обняла", "обнимаю", "обнимаешь", "целовать", "целую", "целуешь", "целовал", "держать",
-            "держу", "держишь", "держит", "держал", "отпустить", "отпустил", "отпустила", "остаться",
-            "остался", "осталась", "остались", "вернуться", "вернулся", "вернулась", "вернулись",
-            "найти", "нашёл", "нашла", "нашли", "искать", "ищу", "ищешь", "ищет", "искал", "терять",
-            "теряю", "теряешь", "потерять", "потерял", "потеряла", "закрыть", "закрыл", "закрыла",
-            "открыть", "открыл", "открыла", "включить", "включил", "включила", "выключить", "выключил",
-            // Прилагательные и наречия.
-            "хороший", "хорошая", "хорошее", "хорошие", "хорошо", "плохой", "плохая", "плохо",
-            "большой", "большая", "большое", "большие", "маленький", "маленькая", "маленькое",
-            "новый", "новая", "новое", "новые", "старый", "старая", "старое", "старые", "молодой",
-            "молодая", "красивый", "красивая", "красивое", "красивые", "милый", "милая", "милое",
-            "добрый", "добрая", "доброе", "злой", "злая", "злое", "странный", "странная", "странно",
-            "сильный", "сильная", "слабый", "слабая", "быстрый", "быстрая", "быстро", "медленный",
-            "медленно", "тихий", "тихая", "тихо", "громкий", "громко", "спокойный", "спокойно",
-            "страшный", "страшно", "смешной", "смешно", "грустный", "грустно", "весёлый", "весело",
-            "радостный", "радостно", "счастливый", "счастлив", "счастлива", "удивлённый", "удивлён",
-            "усталый", "устал", "голодный", "голоден", "холодный", "холодно", "тёплый", "тепло",
-            "горячий", "горячо", "важный", "важно", "простой", "просто", "сложный", "сложно",
-            "лёгкий", "легко", "трудный", "трудно", "другой", "другая", "другое", "другие", "такой",
-            "такая", "такое", "такие", "какой", "какая", "какое", "какие", "самый", "самая", "самое",
-            "очень", "слишком", "совсем", "вполне", "довольно", "немного", "чуть-чуть", "сильно",
-            "слегка", "осторожно", "внимательно", "внимание", "медленно", "быстро", "снова", "опять",
-            "вдруг", "сразу", "наконец", "наконец-то", "постоянно", "обычно", "редко", "часто",
-            "всегда", "никогда", "иногда", "теперь", "сейчас", "потом", "сначала", "затем", "рано",
-            "поздно", "утром", "днём", "вечером", "ночью", "вчера", "сегодня", "завтра", "давно",
-            "недавно", "долго", "недолго", "близко", "далеко", "высоко", "низко", "вверх", "вниз",
-            "вперёд", "назад", "налево", "направо", "прямо", "вместе", "отдельно", "одиноко",
-            // Существительные: люди, чувства, быт, природа, ролевые сцены.
-            "человек", "люди", "мужчина", "женщина", "девушка", "парень", "ребёнок", "дети", "мать",
-            "отец", "мама", "папа", "брат", "сестра", "сын", "дочь", "друг", "друзья", "подруга",
-            "знакомый", "знакомая", "незнакомец", "незнакомка", "гость", "гостья", "хозяин", "хозяйка",
-            "сосед", "соседка", "коллега", "начальник", "доктор", "врач", "учитель", "ученик", "студент",
-            "солдат", "капитан", "принц", "принцесса", "король", "королева", "рыцарь", "ведьма", "маг",
-            "демон", "ангел", "вампир", "оборотень", "эльф", "вампирша", "охотник", "наёмник", "вор",
-            "герой", "злодей", "спаситель", "слуга", "служанка", "господин", "госпожа", "леди", "сэр",
-            "мистер", "мисс", "шеф", "босс", "напарник", "напарница", "командир", "лидер", "враг",
-            "соперник", "соперница", "любимый", "любимая", "пара", "семья", "родители", "родные",
-            "жизнь", "смерть", "судьба", "время", "минута", "секунда", "час", "день", "ночь", "утро",
-            "вечер", "полдень", "полночь", "рассвет", "закат", "неделя", "месяц", "год", "век", "мгновение",
-            "мир", "земля", "небо", "солнце", "луна", "звезда", "звёзды", "облако", "облака", "дождь",
-            "снег", "гроза", "молния", "гром", "ветер", "буря", "туман", "иней", "лёд", "огонь", "пламя",
-            "вода", "река", "озеро", "море", "океан", "волна", "берег", "пляж", "лес", "дерево", "деревья",
-            "листья", "трава", "цветы", "цветок", "роза", "гора", "горы", "холм", "поле", "дорога", "путь",
-            "тропинка", "улица", "площадь", "город", "деревня", "страна", "граница", "стена", "забор",
-            "дом", "квартира", "комната", "спальня", "кухня", "гостиная", "ванная", "прихожая", "балкон",
-            "подъезд", "лифт", "лестница", "крыша", "подвал", "чердак", "дверь", "окно", "стол", "стул",
-            "кресло", "диван", "кровать", "шкаф", "полка", "зеркало", "ковёр", "лампа", "свет", "тьма",
-            "тень", "тени", "сумка", "рюкзак", "чемодан", "ключ", "ключи", "телефон", "книга", "тетрадь",
-            "лист", "бумага", "ручка", "карандаш", "письмо", "записка", "карта", "фото", "картина",
-            "музыка", "песня", "мелодия", "голос", "звук", "шум", "тишина", "эхо", "смех", "улыбка",
-            "слёзы", "боль", "страх", "тревога", "паника", "злость", "гнев", "ярость", "обида", "грусть",
-            "печаль", "тоска", "скука", "надежда", "вера", "мечта", "любовь", "нежность", "забота", "ласка",
-            "дружба", "верность", "предательство", "ложь", "правда", "тайна", "секрет", "выбор", "решение",
-            "шанс", "удача", "провал", "ошибка", "вина", "стыд", "гордость", "слава", "честь", "сила",
-            "слабость", "смелость", "храбрость", "терпение", "внимание", "память", "мысль", "мысли",
-            "идея", "слово", "слова", "фраза", "разговор", "беседа", "спор", "ссора", "вопрос", "ответ",
-            "история", "рассказ", "сказка", "сон", "кошмар", "явь", "реальность", "жизнь", "тело", "рука",
-            "руки", "ладонь", "палец", "пальцы", "плечо", "плечи", "спина", "грудь", "шея", "голова",
-            "волосы", "лицо", "глаза", "взгляд", "губы", "улыбка", "кожа", "сердце", "душа", "кровь",
-            "слёзы", "голос", "дыхание", "шаг", "шаги", "вздох", "смех", "шёпот", "крик", "тишина",
-            "работа", "дело", "задача", "цель", "план", "встреча", "свидание", "праздник", "вечеринка",
-            "пикник", "прогулка", "поездка", "путешествие", "приключение", "опасность", "беда", "проблема",
-            "помощь", "поддержка", "совет", "просьба", "приказ", "правило", "закон", "наказание", "награда",
-            "подарок", "сюрприз", "цветы", "конфеты", "вино", "чай", "кофе", "еда", "ужин", "обед", "завтрак",
-            "хлеб", "вода", "кровь", "деньги", "золото", "машина", "поезд", "самолёт", "корабль", "лодка",
-            "конь", "лошадь", "собака", "кошка", "кот", "птица", "волк", "лиса", "медведь", "дракон",
-            "монстр", "призрак", "чудовище", "существо", "тварь", "сумерки", "полночь", "рассвет"
-        )
-
-        private val EN_WORDS = listOf(
-            "you", "the", "i", "to", "and", "a", "it", "of", "that", "in", "is", "me", "what", "this",
-            "know", "for", "no", "have", "my", "not", "do", "be", "your", "we", "are", "with", "he",
-            "she", "they", "on", "but", "at", "from", "so", "just", "like", "can", "all", "was", "one",
-            "why", "how", "yes", "oh", "if", "there", "here", "who", "want", "now", "right", "well",
-            "okay", "ok", "hello", "hi", "hey", "good", "bye", "please", "thanks", "thank", "sorry",
-            "love", "look", "looks", "looked", "smile", "smiled", "smiles", "nod", "nodded", "nodding",
-            "laugh", "laughed", "chuckle", "chuckled", "sigh", "sighed", "whisper", "whispered",
-            "mutter", "muttered", "shrug", "shrugged", "quietly", "softly", "slowly", "quickly",
-            "suddenly", "carefully", "maybe", "really", "never", "always", "again", "still", "already",
-            "because", "before", "after", "think", "feel", "tell", "say", "said", "ask", "asked",
-            "answer", "answered", "come", "came", "go", "went", "take", "took", "give", "gave", "make",
-            "made", "see", "saw", "hear", "heard", "wait", "stop", "help", "stay", "leave", "hold",
-            "turn", "turned", "watched", "blush", "blushed", "frown", "frowned", "glance", "glanced",
-            "gently", "slightly", "little", "world", "time", "night", "day", "hand", "hands", "eyes",
-            "head", "face", "heart", "voice", "friend", "people", "girl", "boy", "man", "woman", "sure",
-            "fine", "great", "hate", "miss", "missed", "need", "needed", "wish", "hope", "hoped", "dream",
-            "remember", "forget", "forgot", "understand", "understood", "believe", "trust", "care",
-            "scared", "afraid", "worried", "nervous", "happy", "sad", "angry", "upset", "tired", "lonely",
-            "beautiful", "pretty", "cute", "sweet", "kind", "gentle", "warm", "cold", "hot", "dark",
-            "light", "bright", "quiet", "loud", "soft", "hard", "easy", "difficult", "safe", "dangerous",
-            "close", "far", "near", "far", "away", "back", "inside", "outside", "home", "room", "house",
-            "door", "window", "bed", "chair", "table", "floor", "wall", "sky", "sun", "moon", "stars",
-            "rain", "snow", "wind", "fire", "water", "forest", "sea", "ocean", "river", "mountain", "road",
-            "city", "town", "street", "morning", "evening", "afternoon", "midnight", "sunset", "sunrise",
-            "today", "tomorrow", "yesterday", "soon", "later", "early", "late", "long", "short", "big",
-            "small", "old", "young", "new", "happy", "smiling", "grin", "grinned", "stare", "stared",
-            "glare", "glared", "sighs", "laughs", "smiles", "nods", "shakes", "shook", "breath", "breathe",
-            "breathed", "shake", "shaking", "tremble", "trembled", "freeze", "froze", "frozen", "touch",
-            "touched", "hug", "hugged", "kiss", "kissed", "pull", "pulled", "push", "pushed", "walk",
-            "walked", "run", "ran", "sit", "sat", "stand", "stood", "sleep", "slept", "wake", "woke",
-            "open", "opened", "close", "closed", "read", "wrote", "write", "sing", "sang", "dance",
-            "danced", "work", "worked", "play", "played", "laughing", "crying", "cry", "cried", "tears",
-            "blood", "pain", "fear", "anger", "joy", "hope", "dream", "wish", "secret", "truth", "lie",
-            "promise", "trust", "faith", "loyal", "betray", "betrayed", "danger", "trouble", "problem",
-            "help", "support", "advice", "please", "thank", "welcome", "goodbye", "goodnight", "morning",
-            "darling", "sweetheart", "honey", "babe", "love", "beloved", "stranger", "guest", "owner",
-            "master", "mistress", "prince", "princess", "king", "queen", "knight", "witch", "wizard",
-            "mage", "demon", "angel", "vampire", "werewolf", "elf", "hunter", "thief", "hero", "villain",
-            "soldier", "captain", "doctor", "teacher", "student", "mother", "father", "mom", "dad",
-            "brother", "sister", "son", "daughter", "family", "parents", "partner", "friend", "buddy",
-            "lover", "enemy", "rival", "servant", "lady", "lord", "sir", "madam", "mister", "miss",
-            "boss", "chief", "strange", "weird", "funny", "crazy", "amazing", "wonderful", "perfect",
-            "terrible", "awful", "stupid", "smart", "clever", "brave", "strong", "weak", "careful",
-            "reckless", "honest", "silent", "calm", "peaceful", "storm", "thunder", "lightning", "shadow",
-            "shadows", "darkness", "silence", "noise", "music", "song", "melody", "letter", "message",
-            "phone", "book", "paper", "pen", "photo", "picture", "gift", "present", "surprise", "party",
-            "wedding", "date", "meeting", "trip", "journey", "adventure", "story", "secret", "question",
-            "answer", "reason", "chance", "luck", "mistake", "fault", "guilt", "shame", "pride", "glory",
-            "honor", "courage", "patience", "memory", "thought", "mind", "soul", "body", "arm", "arms",
-            "finger", "fingers", "shoulder", "back", "chest", "neck", "hair", "lips", "skin", "cheek",
-            "cheeks", "forehead", "eyebrow", "eyebrows", "teeth", "tongue", "breath", "pulse", "scar",
-            "wound", "bruise", "tear", "drop", "drops", "flame", "spark", "warmth", "coldness", "scent",
-            "perfume", "smell", "taste", "sigh", "gasp", "gasped", "moan", "groan", "murmur", "murmured",
-            "whispering", "shouting", "yell", "yelled", "scream", "screamed", "call", "called", "shout",
-            "matter", "happen", "happened", "change", "changed", "start", "started", "finish", "finished",
-            "begin", "began", "keep", "kept", "let", "put", "set", "move", "moved", "use", "used", "try",
-            "tried", "find", "found", "lose", "lost", "win", "won", "lose", "fight", "fought", "save",
-            "saved", "protect", "protected", "kill", "killed", "die", "died", "live", "lived", "life",
-            "death", "fate", "destiny", "luck", "angel", "devil"
-        )
+        private const val MAX_CLIP_HISTORY = 5
+        private val LN_MAX = ln(1.0 + 60_000_000.0)
 
         /** Частые пары слов для ролевых чатов: «предыдущее -> следующие». */
         private val ROLEPLAY_BIGRAMS = listOf(
@@ -859,15 +825,6 @@ class Dictionary(private val prefs: SharedPreferences) {
             "it's okay i", "it's not your fault", "i'm sorry i", "i'm here for"
         )
 
-        private val builtin: LinkedHashMap<String, Double> = LinkedHashMap<String, Double>().apply {
-            val n = RU_WORDS.size
-            RU_WORDS.forEachIndexed { i, w -> put(w, 60.0 + 40.0 * (n - i) / n) }
-            val m = EN_WORDS.size
-            EN_WORDS.forEachIndexed { i, w ->
-                val score = 60.0 + 40.0 * (m - i) / m
-                if (score > (get(w) ?: 0.0)) put(w, score)
-            }
-        }
 
         private val priorBigrams: Map<String, List<String>> = buildMap {
             for (pair in ROLEPLAY_BIGRAMS) {

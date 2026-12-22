@@ -43,7 +43,24 @@
             android:paddingVertical="5dp" />
     </HorizontalScrollView>
 
-    <!-- Панель закреплённых плашек: буфер обмена и «+ добавить» в одном ряду -->
+    <!-- Шаблоны действий для ролевых сцен -->
+    <HorizontalScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/panel"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/actionRow"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp"
+            android:paddingVertical="5dp" />
+    </HorizontalScrollView>
+
+    <!-- Панель закреплённых плашек: буфер обмена, имена и «+ добавить» в одном ряду -->
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
