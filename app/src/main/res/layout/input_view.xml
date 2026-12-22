@@ -26,7 +26,7 @@
             android:paddingVertical="4dp" />
     </HorizontalScrollView>
 
-    <!-- Верхний ряд быстрых вставок и буфера обмена -->
+    <!-- Верхний ряд быстрых вставок -->
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -43,7 +43,7 @@
             android:paddingVertical="5dp" />
     </HorizontalScrollView>
 
-    <!-- Панель закреплённых плашек -->
+    <!-- Панель закреплённых плашек: буфер обмена и «+ добавить» в одном ряду -->
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -66,7 +66,9 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingHorizontal="3dp"
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:paddingHorizontal="4dp"
         android:paddingTop="3dp"
         android:paddingBottom="6dp" />
 

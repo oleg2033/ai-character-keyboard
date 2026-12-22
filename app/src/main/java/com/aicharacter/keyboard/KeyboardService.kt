@@ -134,6 +134,7 @@ class KeyboardService : InputMethodService() {
         shiftState = SHIFT_NONE
         updateShiftLabels()
         buildQuickRow()
+        buildPinnedRow()
         updateSuggestions()
     }
 
@@ -176,6 +177,8 @@ class KeyboardService : InputMethodService() {
 
     private fun newRow(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
+        clipChildren = false
+        clipToPadding = false
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         )
@@ -184,6 +187,8 @@ class KeyboardService : InputMethodService() {
     private fun buildKeyboard() {
         val container = keyboardContainer ?: return
         container.removeAllViews()
+        container.clipChildren = false
+        container.clipToPadding = false
         letterKeys.clear()
         shiftKey = null
         shiftLabel = null
@@ -374,15 +379,15 @@ class KeyboardService : InputMethodService() {
             }
         }
 
-        // Увеличение клавиши при касании.
+        // Увеличение клавиши при касании до 120%.
         key.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    v.animate().scaleX(1.08f).scaleY(1.08f).setDuration(50).start()
-                    v.translationZ = dp(4).toFloat()
+                    v.animate().scaleX(1.2f).scaleY(1.2f).setDuration(55).start()
+                    v.translationZ = dp(8).toFloat()
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(70).start()
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(80).start()
                     v.translationZ = 0f
                 }
             }
@@ -390,7 +395,7 @@ class KeyboardService : InputMethodService() {
         }
 
         val lp = LinearLayout.LayoutParams(0, dp(heightDp), weight)
-        lp.setMargins(dp(3), dp(4), dp(3), 0)
+        lp.setMargins(dp(3), dp(6), dp(3), 0)
         key.layoutParams = lp
         return key
     }
@@ -666,43 +671,74 @@ class KeyboardService : InputMethodService() {
 
     // ---------- Быстрые вставки и буфер обмена ----------
 
-    private fun clipboardText(): String? {
+    private data class ClipInfo(val text: String?, val isImage: Boolean)
+
+    /** Читает буфер обмена: текст только из текстовых элементов, картинки отдельно. */
+    private fun readClip(): ClipInfo? {
         return try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
             if (!cm.hasPrimaryClip()) return null
             val clip = cm.primaryClip ?: return null
             if (clip.itemCount == 0) return null
-            clip.getItemAt(0).coerceToText(this)?.toString()?.takeIf { it.isNotBlank() }
+            val item = clip.getItemAt(0) ?: return null
+            // Текст берём только у текстовых элементов, не через coerceToText для картинок.
+            if (item.text != null || item.htmlText != null) {
+                val raw = item.text?.toString() ?: item.coerceToText(this)?.toString()
+                if (!raw.isNullOrBlank()) return ClipInfo(raw, false)
+            }
+            val isImage = item.uri != null ||
+                item.intent?.type?.startsWith("image/") == true ||
+                clip.description?.hasMimeType("image/*") == true
+            if (isImage) return ClipInfo(null, true)
+            null
         } catch (_: Exception) {
             null
         }
     }
 
+    /** Делает безопасное превью: печатные символы, без переносов строк, до 24 символов. */
+    private fun previewText(text: String): String? {
+        val sb = StringBuilder()
+        for (c in text) {
+            when {
+                c == '\n' || c == '\r' || c == '\t' -> sb.append(' ')
+                Character.isISOControl(c) -> {}
+                !Character.isDefined(c) || c == '\uFFFD' -> {}
+                else -> sb.append(c)
+            }
+        }
+        val clean = sb.toString().replace(Regex("\\s+"), " ").trim()
+        if (clean.isEmpty()) return null
+        return if (clean.length > 24) clean.take(24) + "…" else clean
+    }
+
+    /** Плашка буфера обмена: в панели закреплённых плашек, рядом с «+ добавить». */
+    private fun clipboardChip(): TextView {
+        val info = readClip()
+        val preview = info?.text?.let { previewText(it) }
+        val label = if (preview != null) "📋 $preview" else "📋 Вставить"
+        val chip = makeChip(label, isAddButton = true) {
+            val cur = readClip()
+            when {
+                cur?.text != null -> insertText(cur.text)
+                cur?.isImage == true -> Toast.makeText(
+                    applicationContext,
+                    "В буфере обмена картинка — как текст её вставить нельзя",
+                    Toast.LENGTH_SHORT
+                ).show()
+                else -> Toast.makeText(applicationContext, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
+            }
+        }
+        chip.setOnLongClickListener {
+            buildPinnedRow()
+            true
+        }
+        return chip
+    }
+
     private fun buildQuickRow() {
         val row = quickRow ?: return
         row.removeAllViews()
-
-        // Плашка вставки из буфера обмена.
-        val clip = clipboardText()
-        val label = if (clip != null) {
-            val preview = clip.replace("\n", " ").trim().take(16)
-            "📋 $preview"
-        } else {
-            "📋 Буфер"
-        }
-        val clipChip = makeChip(label, isAddButton = true) {
-            val text = clipboardText()
-            if (text == null) {
-                Toast.makeText(applicationContext, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
-            } else {
-                insertText(text)
-            }
-        }
-        clipChip.setOnLongClickListener {
-            buildQuickRow()
-            true
-        }
-        row.addView(clipChip)
 
         for (text in quickInserts) {
             row.addView(makeChip(text, isAddButton = false) { insertText(text) })
@@ -714,6 +750,7 @@ class KeyboardService : InputMethodService() {
     private fun buildPinnedRow() {
         val row = pinnedRow ?: return
         row.removeAllViews()
+        row.addView(clipboardChip())
         for (text in dict.getPinned()) {
             val chip = makeChip(text, isAddButton = false) { insertText(text) }
             chip.setOnLongClickListener {
