@@ -1,0 +1,305 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+/*
+** Russian 5-row compact layout (11 columns like the English compact layout).
+** Compact has fewer key slots than the full 5-row layout, so the extra
+** letters ё, э and ъ are available on long-press popups.
+*/
+-->
+
+<Keyboard
+    xmlns:android="http://schemas.android.com/apk/res-auto"
+    android:keyWidth="9.09090909%p"
+    android:horizontalGap="0px"
+    android:verticalGap="0px"
+    android:verticalPad="@dimen/key_vertical_pad_compact"
+    android:layoutRows="5"
+    android:layoutColumns="11"
+ >
+    <Row android:extension="true">
+        <Key android:codes="@integer/key_escape" android:keyLabel="Esc" android:isModifier="true" />
+        <Key android:keyLabel="`" android:shiftLabel="~" />
+        <Key android:keyLabel="-" android:shiftLabel="_" />
+        <Key android:keyLabel="\\" android:shiftLabel="|" />
+        <Key android:keyLabel=";" android:shiftLabel=":" />
+        <Key android:keyLabel="=" android:shiftLabel="+" />
+        <Key android:keyLabel="[" android:shiftLabel="{" />
+        <Key android:keyLabel="]" android:shiftLabel="}" />
+        <Key android:codes="@integer/key_home" android:isModifier="true" android:keyLabel="Home" />
+        <Key android:codes="@integer/key_end" android:isModifier="true" android:keyLabel="End" />
+        <Key android:codes="@integer/key_forward_del" android:isModifier="true" android:keyLabel="Del" />
+    </Row>
+
+    <Row>
+        <Key
+            android:keyLabel="1"
+            android:shiftLabel="!"
+            android:keyEdgeFlags="left"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="`"
+            android:keyWidth="7.09090909%p"
+            />
+        <Key
+            android:keyLabel="2"
+            android:shiftLabel="\@"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="~"
+            />
+        <Key
+            android:keyLabel="3"
+            android:shiftLabel="#"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="-"
+            />
+        <Key
+            android:keyLabel="4"
+            android:shiftLabel="$"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="_"
+            />
+        <Key
+            android:keyLabel="5"
+            android:shiftLabel="%"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="="
+            />
+        <Key
+            android:keyLabel="6"
+            android:shiftLabel="^"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="+"
+            />
+        <Key
+            android:keyLabel="7"
+            android:shiftLabel="&amp;"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="{"
+            />
+        <Key
+            android:keyLabel="8"
+            android:shiftLabel="*"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="}"
+            />
+        <Key
+            android:keyLabel="9"
+            android:shiftLabel="("
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="["
+            />
+        <Key
+            android:keyLabel="0"
+            android:shiftLabel=")"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="]"
+            />
+        <Key
+            android:codes="@integer/key_delete"
+            android:keyWidth="11.09090909%p"
+            android:keyIcon="@drawable/sym_keyboard_delete"
+            android:iconPreview="@drawable/sym_keyboard_feedback_delete"
+            android:isModifier="true"
+            android:isRepeatable="true"
+            android:keyEdgeFlags="right" />
+    </Row>
+
+    <Row>
+        <Key
+            android:keyLabel="й"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="1"
+            android:keyEdgeFlags="left" />
+        <Key
+            android:keyLabel="ц"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="2" />
+        <Key
+            android:keyLabel="у"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="3" />
+        <Key
+            android:keyLabel="к"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="4" />
+        <Key
+            android:keyLabel="е"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="@string/alternates_for_cyrillic_e" />
+        <Key
+            android:keyLabel="н"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="6" />
+        <Key
+            android:keyLabel="г"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="7" />
+        <Key
+            android:keyLabel="ш"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="8" />
+        <Key
+            android:keyLabel="щ"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="9" />
+        <Key
+            android:keyLabel="з"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="0" />
+        <Key
+            android:keyLabel="х"
+            android:keyEdgeFlags="right" />
+    </Row>
+
+    <Row>
+        <Key
+            android:keyLabel="ф"
+            android:keyWidth="8.63636364%p"
+            android:keyEdgeFlags="left" />
+        <Key
+            android:keyLabel="ы"
+            android:keyWidth="8.63636364%p" />
+        <Key
+            android:keyLabel="в"
+            android:keyWidth="8.63636364%p" />
+        <Key
+            android:keyLabel="а"
+            android:keyWidth="8.63636364%p" />
+        <Key
+            android:keyLabel="п"
+            android:keyWidth="8.63636364%p" />
+        <Key
+            android:keyLabel="р"
+            android:keyWidth="8.63636364%p" />
+        <Key
+            android:keyLabel="о"
+            android:keyWidth="8.63636364%p" />
+        <Key
+            android:keyLabel="л"
+            android:keyWidth="8.63636364%p" />
+        <Key
+            android:keyLabel="д"
+            android:keyWidth="8.63636364%p" />
+        <Key
+            android:keyLabel="ж"
+            android:keyWidth="8.63636364%p"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="э" />
+        <Key
+            android:codes="@integer/key_return"
+            android:keyIcon="@drawable/sym_keyboard_return"
+            android:iconPreview="@drawable/sym_keyboard_feedback_return"
+            android:isModifier="true"
+            android:keyWidth="13.6363636%p"
+            android:keyEdgeFlags="right" />
+    </Row>
+
+    <Row>
+        <Key
+            android:codes="@integer/key_shift"
+            android:keyWidth="11.09090909%p"
+            android:keyIcon="@drawable/sym_keyboard_shift"
+            android:iconPreview="@drawable/sym_keyboard_feedback_shift"
+            android:isModifier="true"
+            android:isSticky="true"
+            android:keyEdgeFlags="left" />
+        <Key
+            android:keyLabel="я"
+            android:keyWidth="8.89090909%p" />
+        <Key
+            android:keyLabel="ч"
+            android:keyWidth="8.89090909%p" />
+        <Key
+            android:keyLabel="с"
+            android:keyWidth="8.89090909%p" />
+        <Key
+            android:keyLabel="м"
+            android:keyWidth="8.89090909%p" />
+        <Key
+            android:keyLabel="и"
+            android:keyWidth="8.89090909%p" />
+        <Key
+            android:keyLabel="т"
+            android:keyWidth="8.89090909%p" />
+        <Key
+            android:keyLabel="ь"
+            android:keyWidth="8.89090909%p"
+            android:popupKeyboard="@xml/kbd_popup_template"
+            android:popupCharacters="@string/alternates_for_cyrillic_soft_sign" />
+        <Key
+            android:keyLabel="б"
+            android:keyWidth="8.89090909%p" />
+        <Key
+            android:keyLabel="ю"
+            android:keyWidth="8.89090909%p" />
+        <Key
+            android:keyLabel="."
+            android:shiftLabel="&gt;"
+            android:keyWidth="8.89090909%p"
+            android:popupKeyboard="@xml/popup_punctuation"
+            android:keyIcon="@drawable/hint_popup"
+            android:keyEdgeFlags="right" />
+    </Row>
+
+    <Row android:rowEdgeFlags="bottom">
+        <Key
+            android:codes="@integer/key_fn"
+            android:keyLabel="Fn"
+            android:isModifier="true"
+            android:keyWidth="8.29090909%p"
+            android:keyEdgeFlags="left" />
+        <Key
+            android:keyLabel="Ctrl"
+            android:codes="@integer/key_ctrl_left"
+            android:isSticky="true"
+            android:keyWidth="8.29090909%p"
+            android:isModifier="true" />
+        <Key
+            android:codes="@integer/key_alt_left"
+            android:keyLabel="Alt"
+            android:isSticky="true"
+            android:keyWidth="8.29090909%p"
+            android:isModifier="true" />
+        <Key
+            android:codes="@integer/key_tab"
+            android:keyIcon="@drawable/sym_keyboard_tab"
+            android:iconPreview="@drawable/sym_keyboard_feedback_tab"
+            android:keyWidth="8.29090909%p"
+            android:popupKeyboard="@xml/popup_tab"
+            android:isModifier="true" />
+        <Key
+            android:codes="@integer/key_space"
+            android:keyIcon="@drawable/sym_keyboard_space"
+            android:iconPreview="@drawable/sym_keyboard_feedback_space"
+            android:keyWidth="36.87272727%p"
+            android:isModifier="true" />
+        <Key
+            android:codes="@integer/key_dpad_left"
+            android:isModifier="true"
+            android:isRepeatable="true"
+            android:isCursor="true"
+            android:keyWidth="7.49090909%p"
+            android:keyLabel="&#x25c1;" />
+        <Key
+            android:codes="@integer/key_dpad_down"
+            android:isModifier="true"
+            android:isRepeatable="true"
+            android:isCursor="true"
+            android:keyWidth="7.49090909%p"
+            android:keyLabel="&#x25bd;" />
+        <Key
+            android:codes="@integer/key_dpad_up"
+            android:isRepeatable="true"
+            android:keyLabel="&#x25b3;"
+            android:isCursor="true"
+            android:keyWidth="7.49090909%p"
+            android:isModifier="true" />
+        <Key
+            android:codes="@integer/key_dpad_right"
+            android:isModifier="true"
+            android:keyLabel="&#x25b7;"
+            android:isRepeatable="true"
+            android:isCursor="true"
+            android:keyWidth="7.49090909%p"
+            android:keyEdgeFlags="right" />
+    </Row>
+</Keyboard>
