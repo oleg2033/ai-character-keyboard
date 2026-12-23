@@ -6,10 +6,13 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Color;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.text.InputType;
+import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -23,6 +26,8 @@ import android.widget.Toast;
  */
 public class AiPanel {
 
+    private static final String TAG = "vKeyboard";
+
     private static final String[] QUICK_INSERTS = new String[] {
             "*", "(", ")", "((OOC: ))", "• • •", "«спустя некоторое время»", "—"
     };
@@ -35,6 +40,7 @@ public class AiPanel {
     };
 
     private final LatinIME mService;
+    private final View mRootView;
     private PredictiveDictionary mDict;
     private final LinearLayout mQuickRow;
     private final LinearLayout mActionRow;
@@ -46,7 +52,8 @@ public class AiPanel {
 
     public AiPanel(LatinIME service, View root, Suggest suggest) {
         mService = service;
-        mDict = suggest.getDictionary();
+        mRootView = root;
+        mDict = suggest != null ? suggest.getDictionary() : null;
         mDensity = service.getResources().getDisplayMetrics().density;
         mQuickRow = (LinearLayout) root.findViewById(R.id.quickRow);
         mActionRow = (LinearLayout) root.findViewById(R.id.actionRow);
@@ -55,7 +62,8 @@ public class AiPanel {
         ClipboardManager cm = null;
         try {
             cm = (ClipboardManager) service.getSystemService(Context.CLIPBOARD_SERVICE);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Log.w(TAG, "AiPanel: clipboard service unavailable", e);
         }
         mClipboard = cm;
         mClipListener = new ClipboardManager.OnPrimaryClipChangedListener() {
@@ -72,7 +80,8 @@ public class AiPanel {
         if (mClipboard != null) {
             try {
                 mClipboard.addPrimaryClipChangedListener(mClipListener);
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                Log.w(TAG, "AiPanel: clipboard listener not added", e);
             }
         }
 
@@ -122,7 +131,13 @@ public class AiPanel {
         tv.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                onClick.run();
+                try {
+                    onClick.run();
+                } catch (Throwable t) {
+                    Log.e(TAG, "AiPanel: chip click failed", t);
+                    Toast.makeText(mService.getApplicationContext(),
+                            "Ошибка панели AI CHAT", Toast.LENGTH_SHORT).show();
+                }
             }
         });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -235,6 +250,7 @@ public class AiPanel {
             if (isImage) return new ClipInfo(null, true);
             return null;
         } catch (Exception e) {
+            Log.w(TAG, "AiPanel: readClip failed", e);
             return null;
         }
     }
@@ -259,11 +275,16 @@ public class AiPanel {
     }
 
     private void syncClipboard() {
-        ClipInfo info = readClip();
-        if (info != null && info.text != null) {
-            mDict.addClipHistory(info.text);
+        try {
+            if (mDict == null) return;
+            ClipInfo info = readClip();
+            if (info != null && info.text != null) {
+                mDict.addClipHistory(info.text);
+            }
+            buildPinnedRow();
+        } catch (Exception e) {
+            Log.w(TAG, "AiPanel: syncClipboard failed", e);
         }
-        buildPinnedRow();
     }
 
     private TextView clipboardChip() {
@@ -301,11 +322,15 @@ public class AiPanel {
         chip.setOnLongClickListener(new View.OnLongClickListener() {
             @Override
             public boolean onLongClick(View v) {
-                ClipInfo cur = readClip();
-                if (cur != null && cur.text != null) {
-                    mDict.addClipHistory(cur.text);
+                try {
+                    ClipInfo cur = readClip();
+                    if (cur != null && cur.text != null) {
+                        mDict.addClipHistory(cur.text);
+                    }
+                    showClipHistoryDialog();
+                } catch (Throwable t) {
+                    Log.e(TAG, "AiPanel: clip history long click failed", t);
                 }
-                showClipHistoryDialog();
                 return true;
             }
         });
@@ -313,112 +338,160 @@ public class AiPanel {
     }
 
     private void showClipHistoryDialog() {
-        final java.util.List<String> history = mDict.getClipHistory();
-        if (history.isEmpty()) {
-            ClipInfo cur = readClip();
-            String msg = (cur != null && cur.isImage)
-                    ? "В буфере обмена картинка — как текст её вставить нельзя"
-                    : "Буфер обмена пуст";
-            Toast.makeText(mService.getApplicationContext(), msg, Toast.LENGTH_SHORT).show();
-            return;
+        try {
+            final java.util.List<String> history = mDict.getClipHistory();
+            if (history.isEmpty()) {
+                ClipInfo cur = readClip();
+                String msg = (cur != null && cur.isImage)
+                        ? "В буфере обмена картинка — как текст её вставить нельзя"
+                        : "Буфер обмена пуст";
+                Toast.makeText(mService.getApplicationContext(), msg, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            CharSequence[] labels = new CharSequence[history.size()];
+            for (int i = 0; i < history.size(); i++) {
+                String preview = previewText(history.get(i));
+                labels[i] = preview != null ? "📋 " + preview : "📋 Вставить";
+            }
+            AlertDialog dialog = new AlertDialog.Builder(mService,
+                    android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Буфер обмена (последние " + history.size() + ")")
+                    .setItems(labels, new android.content.DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(android.content.DialogInterface d, int which) {
+                            try {
+                                insertText(history.get(which));
+                            } catch (Throwable t) {
+                                Log.e(TAG, "AiPanel: clip history pick failed", t);
+                            }
+                        }
+                    })
+                    .setNegativeButton("Закрыть", null)
+                    .create();
+            showDialogSafely(dialog);
+        } catch (Throwable t) {
+            Log.e(TAG, "AiPanel: showClipHistoryDialog failed", t);
+            toastDialogError();
         }
-        CharSequence[] labels = new CharSequence[history.size()];
-        for (int i = 0; i < history.size(); i++) {
-            String preview = previewText(history.get(i));
-            labels[i] = preview != null ? "📋 " + preview : "📋 Вставить";
-        }
-        AlertDialog dialog = new AlertDialog.Builder(mService,
-                android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle("Буфер обмена (последние " + history.size() + ")")
-                .setItems(labels, new android.content.DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(android.content.DialogInterface d, int which) {
-                        insertText(history.get(which));
-                    }
-                })
-                .setNegativeButton("Закрыть", null)
-                .create();
-        disableAutoKeyboardShow(dialog);
-        dialog.show();
     }
 
     // ---------- Закреплённые плашки ----------
 
     private void showAddPinnedDialog() {
-        final EditText input = makeDialogInput("Фраза или символ", "");
-        final AlertDialog dialog = new AlertDialog.Builder(mService,
-                android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle("Закрепить плашку")
-                .setView(wrapDialogView(input))
-                .setPositiveButton("Закрепить", null)
-                .setNegativeButton("Отмена", null)
-                .create();
-        disableAutoKeyboardShow(dialog);
-        dialog.setOnShowListener(new android.content.DialogInterface.OnShowListener() {
-            @Override
-            public void onShow(android.content.DialogInterface d) {
-                input.requestFocus();
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(
-                        new View.OnClickListener() {
+        Log.i(TAG, "AiPanel: open add pinned dialog");
+        try {
+            final EditText input = makeDialogInput("Фраза или символ", "");
+            final AlertDialog dialog = new AlertDialog.Builder(mService,
+                    android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Закрепить плашку")
+                    .setView(wrapDialogView(input))
+                    .setPositiveButton("Закрепить", null)
+                    .setNegativeButton("Отмена", null)
+                    .create();
+            dialog.setOnShowListener(new android.content.DialogInterface.OnShowListener() {
+                @Override
+                public void onShow(android.content.DialogInterface d) {
+                    try {
+                        input.requestFocus();
+                        android.widget.Button button =
+                                dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                        if (button == null) return;
+                        button.setOnClickListener(new View.OnClickListener() {
                             @Override
                             public void onClick(View v) {
-                                String text = input.getText().toString().trim();
-                                if (text.isEmpty()) {
-                                    input.setError("Введите текст");
-                                } else {
-                                    mDict.addPinned(text);
-                                    buildPinnedRow();
-                                    dialog.dismiss();
+                                try {
+                                    String text = input.getText().toString().trim();
+                                    if (text.isEmpty()) {
+                                        input.setError("Введите текст");
+                                    } else {
+                                        mDict.addPinned(text);
+                                        buildPinnedRow();
+                                        dialog.dismiss();
+                                    }
+                                } catch (Throwable t) {
+                                    Log.e(TAG, "AiPanel: add pinned failed", t);
+                                    toastDialogError();
                                 }
                             }
                         });
-            }
-        });
-        dialog.show();
+                    } catch (Throwable t) {
+                        Log.e(TAG, "AiPanel: add pinned dialog setup failed", t);
+                    }
+                }
+            });
+            showDialogSafely(dialog);
+        } catch (Throwable t) {
+            Log.e(TAG, "AiPanel: showAddPinnedDialog failed", t);
+            toastDialogError();
+        }
     }
 
     private void showEditPinnedDialog(final String oldText) {
-        final EditText input = makeDialogInput("Фраза или символ", oldText);
-        final AlertDialog dialog = new AlertDialog.Builder(mService,
-                android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle("Изменить плашку")
-                .setView(wrapDialogView(input))
-                .setPositiveButton("Сохранить", null)
-                .setNeutralButton("Убрать", null)
-                .setNegativeButton("Отмена", null)
-                .create();
-        disableAutoKeyboardShow(dialog);
-        dialog.setOnShowListener(new android.content.DialogInterface.OnShowListener() {
-            @Override
-            public void onShow(android.content.DialogInterface d) {
-                input.requestFocus();
-                input.setSelection(input.getText().length());
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(
-                        new View.OnClickListener() {
-                            @Override
-                            public void onClick(View v) {
-                                String text = input.getText().toString().trim();
-                                if (text.isEmpty()) {
-                                    input.setError("Введите текст");
-                                } else {
-                                    mDict.updatePinned(oldText, text);
-                                    buildPinnedRow();
-                                    dialog.dismiss();
+        try {
+            final EditText input = makeDialogInput("Фраза или символ", oldText);
+            final AlertDialog dialog = new AlertDialog.Builder(mService,
+                    android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Изменить плашку")
+                    .setView(wrapDialogView(input))
+                    .setPositiveButton("Сохранить", null)
+                    .setNeutralButton("Убрать", null)
+                    .setNegativeButton("Отмена", null)
+                    .create();
+            dialog.setOnShowListener(new android.content.DialogInterface.OnShowListener() {
+                @Override
+                public void onShow(android.content.DialogInterface d) {
+                    try {
+                        input.requestFocus();
+                        input.setSelection(input.getText().length());
+                        android.widget.Button positive =
+                                dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                        if (positive != null) {
+                            positive.setOnClickListener(new View.OnClickListener() {
+                                @Override
+                                public void onClick(View v) {
+                                    try {
+                                        String text = input.getText().toString().trim();
+                                        if (text.isEmpty()) {
+                                            input.setError("Введите текст");
+                                        } else {
+                                            mDict.updatePinned(oldText, text);
+                                            buildPinnedRow();
+                                            dialog.dismiss();
+                                        }
+                                    } catch (Throwable t) {
+                                        Log.e(TAG, "AiPanel: edit pinned failed", t);
+                                        toastDialogError();
+                                    }
                                 }
-                            }
-                        });
-                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(
-                        new View.OnClickListener() {
-                            @Override
-                            public void onClick(View v) {
-                                mDict.removePinned(oldText);
-                                buildPinnedRow();
-                                dialog.dismiss();
-                            }
-                        });
-            }
-        });
-        dialog.show();
+                            });
+                        }
+                        android.widget.Button neutral =
+                                dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+                        if (neutral != null) {
+                            neutral.setOnClickListener(new View.OnClickListener() {
+                                @Override
+                                public void onClick(View v) {
+                                    try {
+                                        mDict.removePinned(oldText);
+                                        buildPinnedRow();
+                                        dialog.dismiss();
+                                    } catch (Throwable t) {
+                                        Log.e(TAG, "AiPanel: remove pinned failed", t);
+                                        toastDialogError();
+                                    }
+                                }
+                            });
+                        }
+                    } catch (Throwable t) {
+                        Log.e(TAG, "AiPanel: edit pinned dialog setup failed", t);
+                    }
+                }
+            });
+            showDialogSafely(dialog);
+        } catch (Throwable t) {
+            Log.e(TAG, "AiPanel: showEditPinnedDialog failed", t);
+            toastDialogError();
+        }
     }
 
     private EditText makeDialogInput(String hintText, String initial) {
@@ -441,12 +514,50 @@ public class AiPanel {
         return frame;
     }
 
-    /** Диалог из IME должен быть отдельным окном ввода, иначе Android его заблокирует. */
-    private void disableAutoKeyboardShow(AlertDialog dialog) {
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG);
-            dialog.getWindow().setSoftInputMode(
-                    WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+    private void toastDialogError() {
+        Toast.makeText(mService.getApplicationContext(),
+                "Не удалось открыть окно", Toast.LENGTH_SHORT).show();
+    }
+
+    /**
+     * Диалог из IME должен быть привязан к окну клавиатуры: тот же токен,
+     * что и у окна ввода, иначе Android выдаёт BadTokenException и приложение падает.
+     */
+    private boolean showDialogSafely(AlertDialog dialog) {
+        try {
+            Window window = dialog.getWindow();
+            if (window != null) {
+                WindowManager.LayoutParams lp = window.getAttributes();
+                IBinder token = mRootView != null ? mRootView.getWindowToken() : null;
+                if (token == null) {
+                    try {
+                        android.app.Dialog imeDialog = mService.getWindow();
+                        if (imeDialog != null && imeDialog.getWindow() != null) {
+                            token = imeDialog.getWindow().getDecorView().getWindowToken();
+                        }
+                    } catch (Exception e) {
+                        Log.w(TAG, "AiPanel: no IME window token", e);
+                    }
+                }
+                if (token != null) {
+                    lp.token = token;
+                    lp.type = WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG;
+                }
+                window.setAttributes(lp);
+                window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+                window.setSoftInputMode(
+                        WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            }
+            dialog.show();
+            return true;
+        } catch (Throwable t) {
+            Log.e(TAG, "AiPanel: dialog show failed", t);
+            try {
+                dialog.dismiss();
+            } catch (Exception ignored) {
+            }
+            toastDialogError();
+            return false;
         }
     }
 }

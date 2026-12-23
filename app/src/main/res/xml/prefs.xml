@@ -259,6 +259,15 @@
             android:defaultValue="@string/suggested_punctuations"
             />
 
+        <CheckBoxPreference
+            android:key="show_ai_panel"
+            android:title="@string/ai_panel_title"
+            android:summaryOn="@string/ai_panel_summary_on"
+            android:summaryOff="@string/ai_panel_summary_off"
+            android:persistent="true"
+            android:defaultValue="true"
+            />
+
         <org.pocketworkstation.pckeyboard.AutoSummaryEditTextPreference
             android:key="character_names"
             android:title="@string/character_names_title"

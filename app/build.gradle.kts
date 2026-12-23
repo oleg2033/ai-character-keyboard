@@ -11,8 +11,8 @@ android {
         applicationId = "com.aicharacter.keyboard"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.1-hk"
+        versionCode = 4
+        versionName = "1.2-hk"
 
         // Только 32-битная ARM: других ABI в APK быть не должно.
         ndk {

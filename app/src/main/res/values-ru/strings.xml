@@ -102,6 +102,9 @@
     <string name="show_suggestions_summary">Предлагать варианты слов во время ввода</string>
 
     <!-- Option to enable auto completion -->
+    <string name="ai_panel_title">Панель AI CHAT</string>
+    <string name="ai_panel_summary_on">Показывать плашки быстрых вставок, действий и имён над клавиатурой</string>
+    <string name="ai_panel_summary_off">Панель AI CHAT скрыта</string>
     <string name="character_names_title">Имена персонажей</string>
     <string name="character_names_default">Санька, Олег, Димка, Сёма</string>
     <string name="auto_complete">Автозавершение</string>

@@ -121,6 +121,7 @@ public class LatinIME extends InputMethodService implements
     static final String PREF_CONNECTBOT_TAB_HACK = "connectbot_tab_hack";
     static final String PREF_FULL_KEYBOARD_IN_PORTRAIT = "full_keyboard_in_portrait";
     static final String PREF_SUGGESTIONS_IN_LANDSCAPE = "suggestions_in_landscape";
+    static final String PREF_AI_PANEL = "show_ai_panel";
     static final String PREF_HEIGHT_PORTRAIT = "settings_height_portrait";
     static final String PREF_HEIGHT_LANDSCAPE = "settings_height_landscape";
     static final String PREF_HINT_MODE = "pref_hint_mode";
@@ -774,8 +775,20 @@ public class LatinIME extends InputMethodService implements
             mAiPanel.destroy();
             mAiPanel = null;
         }
-        if (mSuggest != null) {
-            mAiPanel = new AiPanel(this, root, mSuggest);
+        boolean aiPanelOn = PreferenceManager.getDefaultSharedPreferences(this)
+                .getBoolean(PREF_AI_PANEL, true);
+        View aiPanelView = root.findViewById(R.id.ai_panel);
+        if (aiPanelView != null) {
+            aiPanelView.setVisibility(aiPanelOn ? View.VISIBLE : View.GONE);
+        }
+        if (aiPanelOn && mSuggest != null) {
+            try {
+                mAiPanel = new AiPanel(this, root, mSuggest);
+                Log.i("vKeyboard", "AI panel created");
+            } catch (Throwable t) {
+                Log.e("vKeyboard", "AI panel creation failed", t);
+                mAiPanel = null;
+            }
         }
         setNextSuggestions();
         return root;
@@ -3030,6 +3043,11 @@ public class LatinIME extends InputMethodService implements
             mSuggestionForceOff = false;
             mSuggestionForceOn = false;
             setCandidatesViewShown(isPredictionOn());
+        } else if (PREF_AI_PANEL.equals(key)) {
+            Log.i("vKeyboard", "AI panel setting changed: " + sharedPreferences.getBoolean(PREF_AI_PANEL, true));
+            if (mKeyboardSwitcher.getInputView() != null) {
+                switchToKeyboardView();
+            }
         } else if (PREF_SHOW_SUGGESTIONS.equals(key)) {
             mShowSuggestions = sharedPreferences.getBoolean(
                     PREF_SHOW_SUGGESTIONS, res.getBoolean(R.bool.default_suggestions));

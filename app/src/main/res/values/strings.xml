@@ -102,6 +102,9 @@
     <string name="show_suggestions_summary">Display suggested words while typing</string>
     
     <!-- Option to enable auto completion -->
+    <string name="ai_panel_title">AI CHAT panel</string>
+    <string name="ai_panel_summary_on">Show quick-insert, action and character chips above the keyboard</string>
+    <string name="ai_panel_summary_off">AI CHAT panel is hidden</string>
     <string name="character_names_title">Character names</string>
     <string name="character_names_default">Санька, Олег, Димка, Сёма</string>
     <string name="auto_complete">Auto-complete</string>
