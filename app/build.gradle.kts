@@ -4,15 +4,15 @@ plugins {
 }
 
 android {
-    namespace = "com.aicharacter.keyboard"
+    namespace = "org.pocketworkstation.pckeyboard"
     compileSdk = 34
 
     defaultConfig {
         applicationId = "com.aicharacter.keyboard"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.0-hk"
 
         // Только 32-битная ARM: других ABI в APK быть не должно.
         ndk {
@@ -36,7 +36,6 @@ android {
     }
 
     packaging {
-        // На случай, если зависимость принесёт нативные библиотеки других ABI.
         jniLibs {
             excludes += listOf("**/arm64-v8a/**", "**/x86/**", "**/x86_64/**", "**/mips/**", "**/mips64/**")
         }
@@ -45,4 +44,5 @@ android {
 
 dependencies {
     implementation("org.jetbrains.kotlin:kotlin-stdlib:1.9.24")
+    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.jar"))))
 }
