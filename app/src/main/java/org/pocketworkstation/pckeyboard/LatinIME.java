@@ -64,6 +64,7 @@ import android.view.inputmethod.ExtractedText;
 import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.Toast;
 
@@ -154,6 +155,7 @@ public class LatinIME extends InputMethodService implements
     // private LatinKeyboardView mInputView;
     private LinearLayout mCandidateViewContainer;
     private CandidateView mCandidateView;
+    private AiPanel mAiPanel;
     private Suggest mSuggest;
     private CompletionInfo[] mCompletions;
 
@@ -618,6 +620,10 @@ public class LatinIME extends InputMethodService implements
         int[] dictionaries = getDictionary(orig);
         mSuggest = new Suggest(this, dictionaries);
         mSuggest.setLanguage(mInputLocale);
+        if (mAiPanel != null) {
+            mAiPanel.setSuggest(mSuggest);
+            mAiPanel.refresh();
+        }
         updateAutoTextEnabled(saveLocale);
         if (mUserDictionary != null)
             mUserDictionary.close();
@@ -652,6 +658,10 @@ public class LatinIME extends InputMethodService implements
 
     @Override
     public void onDestroy() {
+        if (mAiPanel != null) {
+            mAiPanel.destroy();
+            mAiPanel = null;
+        }
         if (mUserDictionary != null) {
             mUserDictionary.close();
         }
@@ -730,32 +740,45 @@ public class LatinIME extends InputMethodService implements
     
     @Override
     public View onCreateCandidatesView() {
-        //Log.i(TAG, "onCreateCandidatesView(), mCandidateViewContainer=" + mCandidateViewContainer);
-        //mKeyboardSwitcher.makeKeyboards(true);
-        if (mCandidateViewContainer == null) {
-            mCandidateViewContainer = (LinearLayout) getLayoutInflater().inflate(
-                    R.layout.candidates, null);
-            mCandidateView = (CandidateView) mCandidateViewContainer
-            .findViewById(R.id.candidates);
-            mCandidateView.setPadding(0, 0, 0, 0);
-            mCandidateView.setService(this);
-            setCandidatesView(mCandidateViewContainer);
-        }
-        return mCandidateViewContainer;
+        // Строка подсказок встроена в input view (см. wrapKeyboardView).
+        return null;
     }
 
     private void removeCandidateViewContainer() {
-        //Log.i(TAG, "removeCandidateViewContainer(), mCandidateViewContainer=" + mCandidateViewContainer);
-        if (mCandidateViewContainer != null) {
-            mCandidateViewContainer.removeAllViews();
-            ViewParent parent = mCandidateViewContainer.getParent();
-            if (parent != null && parent instanceof ViewGroup) {
-                ((ViewGroup) parent).removeView(mCandidateViewContainer);
-            }
-            mCandidateViewContainer = null;
-            mCandidateView = null;
-        }
+        // Строка подсказок встроена в input view, отдельное окно кандидатов не используется.
         resetPrediction();
+    }
+
+    /**
+     * Оборачивает input view Hacker's Keyboard в корневой layout с панелью
+     * AI CHAT и строкой предиктивных подсказок сверху. Раскладка клавиатуры
+     * и её кнопки не меняются.
+     */
+    public View wrapKeyboardView(View keyboardView) {
+        LinearLayout root = (LinearLayout) getLayoutInflater().inflate(
+                R.layout.keyboard_root, null);
+        FrameLayout slot = (FrameLayout) root.findViewById(R.id.keyboard_slot);
+        ViewParent parent = keyboardView.getParent();
+        if (parent instanceof ViewGroup) {
+            ((ViewGroup) parent).removeView(keyboardView);
+        }
+        slot.addView(keyboardView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        mCandidateView = (CandidateView) root.findViewById(R.id.candidates_panel);
+        if (mCandidateView != null) {
+            mCandidateView.setPadding(0, 0, 0, 0);
+            mCandidateView.setService(this);
+        }
+        if (mAiPanel != null) {
+            mAiPanel.destroy();
+            mAiPanel = null;
+        }
+        if (mSuggest != null) {
+            mAiPanel = new AiPanel(this, root, mSuggest);
+        }
+        setNextSuggestions();
+        return root;
     }
 
     private void resetPrediction() {
@@ -903,8 +926,9 @@ public class LatinIME extends InputMethodService implements
         updateShiftKeyState(attribute);
 
         mPredictionOnPref = (mCorrectionMode > 0 || mShowSuggestions);
-        setCandidatesViewShownInternal(isCandidateStripVisible()
-                || mCompletionOn, false /* needsInputViewShown */);
+        if (mAiPanel != null) {
+            mAiPanel.refresh();
+        }
         updateSuggestions();
 
         // If the dictionary is not big enough, don't auto correct
@@ -1128,26 +1152,10 @@ public class LatinIME extends InputMethodService implements
 //                " mPredictionOnPref=" + mPredictionOnPref +
 //                " mPredicting=" + mPredicting
 //                );
-        // TODO: Remove this if we support candidates with hard keyboard
-        boolean visible = shown
-        && onEvaluateInputViewShown()
-        && mKeyboardSwitcher.getInputView() != null
-        && isPredictionOn()
-        && (needsInputViewShown
-                ? mKeyboardSwitcher.getInputView().isShown()
-                        : true);
-        if (visible) {
-            if (mCandidateViewContainer == null) {
-                onCreateCandidatesView();
-                setNextSuggestions();
-            }
-        } else {
-            if (mCandidateViewContainer != null) {
-                removeCandidateViewContainer();
-                commitTyped(getCurrentInputConnection(), true);
-            }
+        // Строка подсказок встроена в input view и видна всегда.
+        if (!shown) {
+            commitTyped(getCurrentInputConnection(), true);
         }
-        super.setCandidatesViewShown(visible);
     }
 
     @Override
@@ -2447,6 +2455,16 @@ public class LatinIME extends InputMethodService implements
         mWordHistory.add(entry);
     }
 
+    /** Вставка текста с панели AI CHAT в текущее поле. */
+    public void insertPanelText(String text) {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        ic.commitText(text, 1);
+        resetPrediction();
+        updateShiftKeyState(getCurrentInputEditorInfo());
+        updateSuggestions();
+    }
+
     private void postUpdateSuggestions() {
         mHandler.removeMessages(MSG_UPDATE_SUGGESTIONS);
         mHandler.sendMessageDelayed(mHandler
@@ -2474,15 +2492,10 @@ public class LatinIME extends InputMethodService implements
     private void switchToKeyboardView() {
         mHandler.post(new Runnable() {
             public void run() {
-                LatinKeyboardView view = mKeyboardSwitcher.getInputView(); 
+                LatinKeyboardView view = mKeyboardSwitcher.getInputView();
                 if (view != null) {
-                    ViewParent p = view.getParent();
-                    if (p != null && p instanceof ViewGroup) {
-                        ((ViewGroup) p).removeView(view);
-                    }
-                    setInputView(mKeyboardSwitcher.getInputView());
+                    setInputView(wrapKeyboardView(view));
                 }
-                setCandidatesViewShown(true);
                 updateInputViewShown();
                 postUpdateSuggestions();
             }
@@ -2799,6 +2812,13 @@ public class LatinIME extends InputMethodService implements
     }
 
     private void setNextSuggestions() {
+        if (mSuggest != null && mCandidateView != null) {
+            List<CharSequence> idle = mSuggest.getIdleSuggestions(5);
+            if (idle != null && !idle.isEmpty()) {
+                setSuggestions(idle, false, false, false);
+                return;
+            }
+        }
         setSuggestions(mSuggestPuncList, false, false, false);
     }
 

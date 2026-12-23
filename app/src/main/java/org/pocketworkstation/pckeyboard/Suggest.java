@@ -71,6 +71,19 @@ public class Suggest {
         warmup.start();
     }
 
+    public PredictiveDictionary getDictionary() {
+        return mDictionary;
+    }
+
+    /** Частые слова, имена и выученные слова для строки подсказок без ввода. */
+    public List<CharSequence> getIdleSuggestions(int limit) {
+        List<CharSequence> out = new ArrayList<CharSequence>();
+        for (String word : mDictionary.frequentWords(mLanguage, limit)) {
+            out.add(word);
+        }
+        return out;
+    }
+
     public void setLanguage(String locale) {
         if (locale == null) {
             mLanguage = "en";
